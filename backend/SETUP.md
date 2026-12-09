@@ -114,3 +114,40 @@ Redeploy after pasting `Logic.js`, `Code.js`, and `Store.js`. Approve the calend
 Script property `THEME_OVERRIDE` is optional. Leave it blank or set `auto` and the phone picks the mark from the Chicago date. Set `off` for the plain logo. Set one theme name to force it without a new app build: `new-year`, `mlk`, `groundhog`, `valentines`, `presidents`, `st-patricks`, `easter`, `arbor-day`, `earth-day`, `mothers-day`, `memorial-day`, `fathers-day`, `juneteenth`, `july-4`, `labor-day`, `columbus`, `halloween`, `veterans`, `thanksgiving`, `christmas`, `fall`, `winter`, `happy-holidays`. A `subtle-` name such as `subtle-easter` forces that holiday's quiet lead-in.
 
 `GET /api/theme` and `/api/health` return that value and nothing else from Script Properties. Health does not require an employee token. An unknown name is treated as `auto`. The calendar scope is new for PTO events. Theme lookup itself adds no scope.
+
+## 11. Shared jobs, material lists, and proposals
+
+Paste the changed files, then deploy a new web app version. Do not deploy until you have read this section. Nothing in git turns the new trigger on.
+
+Files to replace:
+
+- `Logic.js`
+- `Code.js`
+- `Store.js`
+- `Graph.js`
+
+`appsscript.json` did not change. The calendar scope and `Files.ReadWrite` are already there. No new OAuth scope was added.
+
+1. Run `ensureCompanySheet`. That adds a Jobs tab and a `listKind` column on Materials. Old material rows stay. A blank `listKind` means the regular materials list.
+2. On the phone that should edit jobs, that person needs an employee token with role `owner` or `admin`. Run `setEmployeeRole("Joe", "owner")` after that token exists (`addEmployee` or `adminAddNewEmployee` if it does not). Crew tokens can read the list and cannot add, rename, or archive. To let every token edit, set script property `JOBS_CREW_EDIT` to `yes`. Leave it unset otherwise.
+3. The materials form picks a job from that list and can mark the list `Trim`. Sending keeps `listId` and `jobId`. Any phone with a token can open the job on the Scope tab and see the materials list, the trim list, and proposal links. Renaming a job keeps its id, so existing lists stay on it.
+4. Proposals are read-only. The script lists only these two folders on the Microsoft account that already authorized Job Photos:
+
+   - `Desktop/Robinson Electrical/Accounting/.Proposals`
+   - `Desktop/Robinson Electrical/Accounting/.Proposals/Job Proposals`
+
+   A file is shown on a job only when the job's saved address appears in the file name. Other files are not sent to the phone. Their names are written to the Apps Script execution log. Bids, invoices, and the rest of Accounting stay blocked, and the script never writes in those folders. The link is the OneDrive `webUrl` for the account that authorized Microsoft. A phone that is not signed into that Microsoft account may be asked to sign in before the file opens. Confirm the folder path after deploy; a 404 leaves the job with no proposal link.
+
+## 12. Job calendar
+
+Joe's jobs live on his personal calendar, `josephrobinson2003@gmail.com`, in America/Chicago. The script runs as RobinsonElectricalLlc@gmail.com and cannot see that calendar until it is shared.
+
+1. In Google Calendar, open that calendar's settings and copy the Calendar ID. It is often `josephrobinson2003@gmail.com`.
+2. Share the calendar with RobinsonElectricalLlc@gmail.com and choose **Make changes to events**.
+3. Script property `JOB_CALENDAR_ID` = that calendar id.
+4. Run `installJobCalendarTrigger` once. It schedules `syncJobCalendar` every hour. Pasting the script does not create the trigger.
+5. Until the share and the property are both in place, the phone says the calendar is not connected and the sync returns `calendar-id-missing` or `calendar-not-shared`. It does not write to the company calendar that PTO already uses.
+
+An event is attached to a job only when its title or notes contain exactly one saved job address. If the same text also contains the word `trim`, the trim list is written into the event; otherwise the materials list is. The address has to match the saved spelling (`St` and `Street` are not treated as the same). Two addresses, or `trim` with no address, are flagged in the app and left unchanged. A personal event with neither an address nor `trim` is ignored.
+
+PTO is unchanged: a request is still written straight onto the company calendar as scheduled. There is no pending or approval step.

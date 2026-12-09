@@ -58,6 +58,7 @@ export function materialPayload(list) {
     customer: list.customer || "",
     description: list.description || "",
     notes: list.notes || "",
+    listKind: list.listKind === "trim" ? "trim" : "materials",
     items
   };
 }

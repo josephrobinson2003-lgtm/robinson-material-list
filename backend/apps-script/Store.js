@@ -13,12 +13,45 @@ function ensureSpreadsheet_() {
   ensureTab_(book, "Materials", MATERIAL_HEADERS);
   ensureTab_(book, "Scopes", SCOPE_HEADERS);
   ensureTab_(book, "Pto", PTO_HEADERS);
+  ensureTab_(book, "Jobs", JOB_HEADERS);
   return book.getId();
+}
+
+function columnLetter_(index) {
+  var n = index;
+  var letters = "";
+  while (n > 0) {
+    var rem = (n - 1) % 26;
+    letters = String.fromCharCode(65 + rem) + letters;
+    n = Math.floor((n - 1) / 26);
+  }
+  return letters;
 }
 
 function ensureTab_(book, name, headers) {
   var sheet = book.getSheetByName(name) || book.insertSheet(name);
-  if (sheet.getLastRow() === 0) sheet.appendRow(headers);
+  if (sheet.getLastRow() === 0) {
+    sheet.appendRow(headers);
+    return;
+  }
+  var width = Math.max(sheet.getLastColumn(), 1);
+  var head = sheet.getRange(1, 1, 1, width).getValues()[0];
+  var present = {};
+  var used = 0;
+  for (var i = 0; i < head.length; i++) {
+    if (head[i] !== "" && head[i] != null) {
+      present[String(head[i])] = true;
+      used = i + 1;
+    }
+  }
+  var missing = [];
+  for (var h = 0; h < headers.length; h++) {
+    if (!present[headers[h]]) missing.push(headers[h]);
+  }
+  if (!missing.length) return;
+  var start = columnLetter_(used + 1);
+  var end = columnLetter_(used + missing.length);
+  sheet.getRange(start + "1:" + end + "1").setValues([missing]);
 }
 
 function openTab_(name, headers) {
@@ -91,10 +124,18 @@ function readPto_() {
 }
 
 function savePto_(rows) {
-  var sheet = openTab_("Pto", PTO_HEADERS);
+  saveRows_("Pto", PTO_HEADERS, rows);
+}
+
+function saveRows_(name, headers, rows) {
+  var sheet = openTab_(name, headers);
   sheet.clearContents();
-  sheet.appendRow(PTO_HEADERS);
-  (rows || []).forEach(function (row) { appendRow_("Pto", PTO_HEADERS, row); });
+  sheet.appendRow(headers);
+  (rows || []).forEach(function (row) { appendRow_(name, headers, row); });
+}
+
+function saveJobs_(rows) {
+  saveRows_("Jobs", JOB_HEADERS, rows);
 }
 
 function readEmployees_() {
