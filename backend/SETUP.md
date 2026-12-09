@@ -105,7 +105,7 @@ Jarred's record, if he was added before this change, does not get those numbers 
 
 A revoked or unknown token is rejected on timecards, materials, photos, and PTO. The phone signs out and clears the cached hours and PTO. The PTO rows stay in the Pto sheet.
 
-Run `installPtoReminderTrigger` once. It emails RobinsonElectricalLlc@gmail.com each morning when scheduled PTO is 14 days away, and also if a request inside that window was not already announced. Each new PTO day is an event on the deploying account's Google Calendar titled `Jarred's time scheduled off`, with an email and popup reminder 14 days before. A request made with less than 14 days' notice emails immediately. Cancelling a future day deletes that event. The event text is the date and the hours only.
+Run `installPtoReminderTrigger` once. It emails RobinsonElectricalLlc@gmail.com each morning when an approved day off is 14 days away, and also if an approval inside that window was not already announced. A request starts as pending. It is not on the calendar and it is not taken out of the balance. On the PTO tab, a token with role owner or admin (`setEmployeeRole`) sees Approve and Deny. Approving stores the row as scheduled, books the company calendar, and the balance then includes those hours. Denying stores denied and leaves the balance unchanged. A request already stored as scheduled stays booked; nothing rewrites those rows. Approving with less than 14 days' notice emails immediately. Cancelling a future approved day deletes that event. The event text is the date and the hours only. No new script property and no new Pto column.
 
 Redeploy after pasting `Logic.js`, `Code.js`, and `Store.js`. Approve the calendar permission when Apps Script asks. `ensureCompanySheet` adds a Pto tab.
 

@@ -81,7 +81,7 @@ function addYear(dutyDate) {
 
 export function activeHours(requests, window) {
   return (requests || []).reduce((sum, row) => {
-    if (!row || row.status === "cancelled") return sum;
+    if (!row || row.status === "cancelled" || row.status === "pending" || row.status === "denied") return sum;
     if (window && (row.date < window.start || row.date >= window.end)) return sum;
     const hours = Number(row.hours);
     return sum + (Number.isFinite(hours) ? hours : 0);
@@ -123,13 +123,13 @@ export function schedulePtoRequest(requests, input, today) {
   if (date < today) return { ok: false, reason: "past-date", requests };
   if (!validHours(hours)) return { ok: false, reason: "hours", requests };
   const rows = (requests || []).slice();
-  const clash = rows.some((row) => row && row.status !== "cancelled" && row.date === date);
+  const clash = rows.some((row) => row && row.status !== "cancelled" && row.status !== "denied" && row.date === date);
   if (clash) return { ok: false, reason: "already-scheduled", requests: rows };
   const request = {
     requestId: (input && input.requestId) || createId("pto"),
     date,
     hours,
-    status: "scheduled",
+    status: "pending",
     syncStatus: "saved-on-phone",
     calendarEventId: "",
     createdAt: (input && input.createdAt) || new Date().toISOString(),
