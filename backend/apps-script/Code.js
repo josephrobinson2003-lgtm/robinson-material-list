@@ -10,6 +10,8 @@
  *   addJarred             creates Jarred with his October 27, 2025 policy
  *   setJarredPtoPolicy    sets that policy on the Jarred who already exists
  *   showPtoPolicy         lists each person's PTO, no tokens
+ *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
+ *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
  */
 var NEW_EMPLOYEE_NAME = "";
 var NEW_EMPLOYEE_START_DATE = "";
@@ -77,6 +79,20 @@ function liveDeps() {
     saveTimecards: function (employeeId, dutyDate, rows) { replaceDay_(employeeId, dutyDate, rows); },
     listMaterials: function () { return readSheet_("Materials", MATERIAL_HEADERS); },
     saveMaterial: function (row) { appendRow_("Materials", MATERIAL_HEADERS, row); },
+    listJobs: function () { return readSheet_("Jobs", JOB_HEADERS); },
+    saveJobs: function (rows) { saveJobs_(rows); },
+    jobsCrewEdit: function () { return (scriptProperties_().getProperty("JOBS_CREW_EDIT") || "") === "yes"; },
+    listProposalFiles: function () {
+      if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
+      return graphListProposals_();
+    },
+    logProposals: function (note) {
+      var unmatched = (note && note.unmatched) || [];
+      var ambiguous = (note && note.ambiguous) || [];
+      if (unmatched.length) Logger.log("Unmatched proposals: " + unmatched.join(" | "));
+      if (ambiguous.length) Logger.log("Ambiguous proposals: " + ambiguous.join(" | "));
+    },
+    listJobEvents: function () { return listJobEvents_(); },
     graphConfigured: function () { return microsoftConfigured_(); },
     graphList: function (path) { return graphChildren_(path); },
     graphGet: function (photoId, size) { return graphPhoto_(photoId, size); },
@@ -308,13 +324,88 @@ function ptoPolicyRows_() {
       configured: policy.configured,
       ptoStartDate: policy.renewalDate || "",
       allowanceHours: policy.allowanceHours,
-      holidayHours: policy.holidayHours
+      holidayHours: policy.holidayHours,
+      role: row.role === "owner" || row.role === "admin" ? row.role : ""
     };
   });
 }
 
+function setEmployeeRole(who, role) {
+  var updated = assignEmployeeRole(readEmployees_(), who, role);
+  if (!updated.ok) return reportAdmin("setEmployeeRole", updated);
+  writeEmployees_(updated.directory);
+  return reportAdmin("setEmployeeRole", { ok: true, name: updated.name, employeeId: updated.employeeId, role: updated.role });
+}
+
 function showPtoPolicy() {
   return reportAdmin("showPtoPolicy", ptoPolicyRows_());
+}
+
+function jobCalendar_() {
+  var id = "";
+  try { id = scriptProperties_().getProperty("JOB_CALENDAR_ID") || ""; } catch (err) { id = ""; }
+  id = String(id || "").trim();
+  if (!id) return { ok: false, reason: "calendar-id-missing" };
+  var calendar = null;
+  try { calendar = CalendarApp.getCalendarById(id); } catch (err) { calendar = null; }
+  if (!calendar) return { ok: false, reason: "calendar-not-shared" };
+  return { ok: true, calendar: calendar };
+}
+
+function listJobEvents_() {
+  var opened = jobCalendar_();
+  if (!opened.ok) return opened;
+  var start = new Date();
+  start.setHours(0, 0, 0, 0);
+  var end = new Date(start.getTime() + 21 * 24 * 3600 * 1000);
+  var events = opened.calendar.getEvents(start, end) || [];
+  return {
+    ok: true,
+    events: events.map(function (event) {
+      return {
+        eventId: event.getId(),
+        title: event.getTitle(),
+        description: event.getDescription() || "",
+        start: event.getStartTime() ? event.getStartTime().toISOString() : "",
+        end: event.getEndTime() ? event.getEndTime().toISOString() : ""
+      };
+    })
+  };
+}
+
+function updateJobEvent_(eventId, description) {
+  var opened = jobCalendar_();
+  if (!opened.ok || !eventId) return false;
+  var event = opened.calendar.getEventById(eventId);
+  if (!event) return false;
+  event.setDescription(description || "");
+  return true;
+}
+
+/** Run once from the editor after JOB_CALENDAR_ID is set and Joe has shared his calendar.
+ * This does not create the trigger by itself when the script is pasted. */
+function installJobCalendarTrigger() {
+  var triggers = ScriptApp.getProjectTriggers();
+  for (var i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === "syncJobCalendar") ScriptApp.deleteTrigger(triggers[i]);
+  }
+  ScriptApp.newTrigger("syncJobCalendar").timeBased().everyHours(1).create();
+  return { handler: "syncJobCalendar", everyHours: 1, timezone: "America/Chicago", calendarProperty: "JOB_CALENDAR_ID" };
+}
+
+function syncJobCalendar() {
+  var deps = liveDeps();
+  var events = deps.listJobEvents();
+  if (!events || events.ok === false) return { ok: false, reason: (events && events.reason) || "calendar-not-shared", updated: 0, flagged: 0 };
+  var plan = planCalendarSync(events.events || [], deps.listJobs(), deps.listMaterials());
+  var updated = 0;
+  (plan.updates || []).forEach(function (update) {
+    if (updateJobEvent_(update.eventId, update.description)) updated += 1;
+  });
+  (plan.flagged || []).forEach(function (flag) {
+    Logger.log("Calendar " + flag.reason + ": " + (flag.title || flag.eventId));
+  });
+  return { ok: true, updated: updated, flagged: (plan.flagged || []).length };
 }
 
 function installPtoReminderTrigger() {

@@ -71,6 +71,37 @@ function graphPhoto_(photoId, size) {
   return { contentBase64: Utilities.base64Encode(response.getContent()) };
 }
 
+/** Read the two proposal folders and nothing else. This never writes, renames, or deletes. */
+function graphListProposals_() {
+  var files = [];
+  for (var i = 0; i < PROPOSAL_FOLDERS.length; i++) {
+    var check = assertProposalRead(PROPOSAL_FOLDERS[i]);
+    if (!check.ok) throw new Error(check.reason);
+    var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+    var url = "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children";
+    var pages = 0;
+    while (url && pages < 4) {
+      pages += 1;
+      if (url.indexOf("https://graph.microsoft.com/") !== 0) break;
+      var response = UrlFetchApp.fetch(url, {
+        headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+        muteHttpExceptions: true
+      });
+      var code = response.getResponseCode();
+      if (code === 404) break;
+      if (code < 200 || code >= 300) throw new Error("graph-" + code);
+      var listed = JSON.parse(response.getContentText() || "{}");
+      ((listed && listed.value) || []).forEach(function (item) {
+        if (!item || item.folder) return;
+        files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "" });
+      });
+      var next = (listed && listed["@odata.nextLink"]) || "";
+      url = next.indexOf("https://graph.microsoft.com/") === 0 && next.indexOf(encoded) !== -1 ? next : "";
+    }
+  }
+  return { ok: true, files: files };
+}
+
 function graphPut_(path, contentBase64) {
   var check = assertInsideJobPhotos(path);
   if (!check.ok) throw new Error(check.reason);

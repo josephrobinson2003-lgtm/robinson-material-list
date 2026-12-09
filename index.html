@@ -182,6 +182,8 @@ label.f .req{color:var(--red)}
 input.t,textarea.t{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;color:var(--text);font-family:inherit}
 input.t:focus,textarea.t:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,85,151,.15)}
 input.t.err{border-color:var(--red);box-shadow:0 0 0 3px rgba(198,40,40,.15)}
+select#h_address,select#h_list_kind{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;color:var(--text);font-family:inherit;min-height:48px}
+select#h_address.err{border-color:var(--red);box-shadow:0 0 0 3px rgba(198,40,40,.15)}
 .errmsg{color:var(--red);font-size:13px;margin-top:4px;display:none}
 .errmsg.show{display:block}
 textarea.t{min-height:96px;resize:vertical}
@@ -361,7 +363,8 @@ h3{margin:12px 0 6px;font-size:15px}
       <div><label class="f" for="h_date">Date</label><input class="t" type="date" id="h_date" name="date"></div>
       <div><label class="f" for="h_employee">Employee</label><input class="t" type="text" id="h_employee" name="employee" autocomplete="name" autocapitalize="words"></div>
       <div class="full"><label class="f" for="h_customer">Customer</label><input class="t" type="text" id="h_customer" name="customer" autocapitalize="words"></div>
-      <div class="full"><label class="f" for="h_address">Job Address <span class="req">*</span></label><input class="t" type="text" id="h_address" name="address" list="shared_jobs" autocapitalize="words" required><datalist id="shared_jobs"></datalist><div class="hint">Jobs you type here are the same list used for time and photos on this phone.</div><div class="errmsg" id="addr_err">Job address is required before sending.</div></div>
+      <div class="full"><label class="f" for="h_address">Job <span class="req">*</span></label><select id="h_address" name="address" required><option value="">Choose a job</option></select><datalist id="shared_jobs"></datalist><div class="hint">Pick the job from the shared list. The address is the one saved for that job, so two spellings stay one job.</div><div class="errmsg" id="addr_err">Choose a job before sending.</div></div>
+      <div class="full"><label class="f" for="h_list_kind">List</label><select id="h_list_kind" name="list_kind"><option value="materials">Materials</option><option value="trim">Trim (return visit)</option></select><div class="hint">Trim is the second list for this same job. It uses this form and is what a calendar event tagged trim picks up.</div></div>
       <div class="full"><label class="f" for="h_desc">Job Description</label><textarea class="t" id="h_desc" name="description" rows="2" style="min-height:64px"></textarea></div>
       <div><label class="f" for="h_labor100">Labor hrs @ $100/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor100" name="labor100"></div>
       <div><label class="f" for="h_labor85">Labor hrs @ $85/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor85" name="labor85"></div>
@@ -1049,12 +1052,48 @@ document.addEventListener("input", function(e){
 document.addEventListener("change", function(e){
   var t = e.target;
   if (t.type === "number") { var n = num(t.value); t.value = n ? fmtQty(n) : ""; update(); }
+  if (t.id === "h_address" && t.value) { t.classList.remove("err"); $("addr_err").classList.remove("show"); }
 });
 
+function selectedJob(){
+  var sel = $("h_address");
+  if (!sel) return { jobId: "", address: "" };
+  if (sel.tagName !== "SELECT") return { jobId: "", address: String(sel.value || "").trim() };
+  var opt = sel.options[sel.selectedIndex];
+  if (!opt || !sel.value) return { jobId: "", address: "" };
+  return { jobId: sel.value, address: String(opt.getAttribute("data-address") || opt.textContent || "").trim() };
+}
+function listKind(){
+  var el = $("h_list_kind");
+  return el && el.value === "trim" ? "trim" : "materials";
+}
+function selectJob(jobId, address){
+  var sel = $("h_address");
+  if (!sel) return;
+  if (sel.tagName !== "SELECT") { sel.value = address || ""; return; }
+  var found = "";
+  var i, opt;
+  for (i = 0; i < sel.options.length; i++) {
+    opt = sel.options[i];
+    if (jobId && opt.value === jobId) { found = opt.value; break; }
+    if (!found && address && (opt.getAttribute("data-address") || "") === address) found = opt.value;
+  }
+  if (!found && (jobId || address)) {
+    opt = document.createElement("option");
+    opt.value = jobId || address;
+    opt.textContent = address || jobId;
+    opt.setAttribute("data-address", address || "");
+    sel.appendChild(opt);
+    found = opt.value;
+  }
+  sel.value = found || "";
+}
 function collect(){
+  var picked = selectedJob();
   var s = {
     date: $("h_date").value, employee: $("h_employee").value.trim(), customer: $("h_customer").value.trim(),
-    address: $("h_address").value.trim(), description: $("h_desc").value.trim(),
+    address: picked.address, jobId: picked.jobId, listId: activeId || "", listKind: listKind(),
+    description: $("h_desc").value.trim(),
     labor100: num($("h_labor100").value), labor85: num($("h_labor85").value),
     notes: $("h_notes").value.trim(), groups: [], others: [], totalQty: 0, lines: 0,
     photos: notePhotos.filter(function(p){ return p.pdfDataUrl; }).map(function(p){ return {name: p.name || "photo", dataUrl: p.pdfDataUrl}; }),
@@ -1138,12 +1177,13 @@ function snapshotFromForm(){
     date: $("h_date").value,
     employee: $("h_employee").value,
     customer: $("h_customer").value,
-    address: $("h_address").value,
+    address: selectedJob().address,
     description: $("h_desc").value,
     labor100: $("h_labor100").value,
     labor85: $("h_labor85").value,
     notes: $("h_notes").value,
-    jobId: (window.RobinsonJobs && window.RobinsonJobs.idFor($("h_address").value)) || "",
+    jobId: selectedJob().jobId,
+    listKind: listKind(),
     qty: qty,
     others: oth,
     photos: photoMeta.map(function(p){ return {id:p.id, name:p.name, type:p.type}; })
@@ -1197,7 +1237,8 @@ function applyList(L){
   $("h_date").value = L.date || todayISO();
   $("h_employee").value = L.employee || "";
   $("h_customer").value = L.customer || "";
-  $("h_address").value = L.address || "";
+  selectJob(L.jobId || "", L.address || "");
+  if ($("h_list_kind")) $("h_list_kind").value = L.listKind === "trim" ? "trim" : "materials";
   $("h_desc").value = L.description || "";
   $("h_labor100").value = L.labor100 || "";
   $("h_labor85").value = L.labor85 || "";
@@ -1241,7 +1282,7 @@ function startNewList(){
   var dropped = had && previous.length > MAX_LISTS;
   previous = previous.slice(0, MAX_LISTS);
   activeId = "L" + Date.now();
-  writeStore({active:{id:activeId, savedAt:Date.now(), date:"", employee:"", customer:"", address:"", description:"", labor100:"", labor85:"", notes:"", qty:{}, others:[], photos:[]}, previous:previous});
+  writeStore({active:{id:activeId, savedAt:Date.now(), date:"", employee:"", customer:"", address:"", jobId:"", listKind:"materials", description:"", labor100:"", labor85:"", notes:"", qty:{}, others:[], photos:[]}, previous:previous});
   clearForm();
   gcPhotos();
   if (had && dropped) toast("Saved. The oldest list was removed so only the last 3 are kept.");
@@ -1275,6 +1316,7 @@ function renderPrevious(){
     if (when) meta.push(usDate(when));
     var cust = (L.customer||"").trim(), addr = (L.address||"").trim();
     if (cust && addr) meta.push(cust);
+    if (L.listKind === "trim") meta.push("Trim");
     var n = listItemCount(L);
     meta.push(n===1 ? "1 item" : (n+" items"));
     var pc = (L.photos || []).length;
@@ -1575,7 +1617,7 @@ function buildPdf(s){
   head(false);
 
   /* header info grid */
-  var hdr = [["Date", usDate(s.date)],["Employee", s.employee],["Customer", s.customer],["Job Address", s.address],["Job Description", s.description],
+  var hdr = [["Date", usDate(s.date)],["Employee", s.employee],["Customer", s.customer],["Job Address", s.address],["List", s.listKind === "trim" ? "Trim" : "Materials"],["Job Description", s.description],
              ["Labor hrs @ $100/hr", s.labor100 ? fmtQty(s.labor100) : ""],["Labor hrs @ $85/hr", s.labor85 ? fmtQty(s.labor85) : ""]];
   doc.setFontSize(10.5);
   hdr.forEach(function(h){
@@ -1678,6 +1720,7 @@ function mailBody(s){
   if (s.employee) b.push("Employee: " + s.employee);
   if (s.customer) b.push("Customer: " + s.customer);
   b.push("Job Address: " + s.address);
+  b.push("List: " + (s.listKind === "trim" ? "Trim" : "Materials"));
   if (s.description) b.push("Job Description: " + s.description);
   if (s.labor100) b.push("Labor hrs @ $100/hr: " + fmtQty(s.labor100));
   if (s.labor85) b.push("Labor hrs @ $85/hr: " + fmtQty(s.labor85));
@@ -1701,7 +1744,7 @@ function validate(){
   if (!a.value.trim()){
     a.classList.add("err"); $("addr_err").classList.add("show");
     a.scrollIntoView({behavior:"smooth", block:"center"}); setTimeout(function(){ a.focus(); }, 300);
-    toast("Enter the job address first"); return false;
+    toast("Choose a job first"); return false;
   }
   return true;
 }

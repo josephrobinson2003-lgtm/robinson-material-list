@@ -2,7 +2,7 @@ import { unconfiguredBackend } from "./backend.js";
 import { clearDeviceConfig, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
-import { loadJobBook, rememberJob, saveJobBook } from "./jobs.js";
+import { jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook } from "./jobs.js";
 import { photoManifest, planPhoto, uploadPhoto, STAGES, KNOWN_CONTRACTORS } from "./job-photos.js";
 import { photoServiceStatus } from "./photo-backend.js";
 import { armTracking, geofenceCapabilities, getNativeGeofence, requestNativeLocation, suggestJobFromFix } from "./native-bridge.js";
@@ -31,6 +31,13 @@ let photoMessage = "";
 let timeMessage = "";
 let scopeView = null;
 let scopeMessage = "";
+let jobMessage = "";
+let canEditJobs = false;
+let serverJobIds = null;
+let openJobId = "";
+let jobDetail = null;
+let scheduleView = { matched: [], flagged: [], reason: "" };
+let scheduleLoaded = false;
 let ptoMessage = "";
 let ptoMonth = "";
 let ptoQuiet = false;
@@ -73,6 +80,7 @@ export async function startCrewApp() {
   jobs = loadJobBook();
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
   await refreshServerHealth();
+  await refreshSharedJobs();
   const flushed = await flushQueue(state, unconfiguredBackend());
   state = flushed.state;
   tracking = await geofenceCapabilities();
@@ -109,22 +117,53 @@ export async function startCrewApp() {
 
 function fillJobList() {
   const list = $("shared_jobs");
-  if (!list) return;
-  list.innerHTML = jobs.jobs.map((job) => '<option value="' + esc(job.jobLabel) + '"></option>').join("");
+  const visible = (jobs.jobs || []).filter((job) => job.status !== "archived");
+  if (list) list.innerHTML = visible.map((job) => '<option value="' + esc(job.jobLabel) + '"></option>').join("");
+  const select = $("h_address");
+  if (!select || select.tagName !== "SELECT") return;
+  const previousId = select.value;
+  const previousOpt = select.selectedOptions && select.selectedOptions[0];
+  const previousAddress = previousOpt ? (previousOpt.getAttribute("data-address") || previousOpt.textContent || "") : "";
+  const choices = jobsForMaterials(jobs, serverJobIds);
+  select.innerHTML = '<option value="">Choose a job</option>' + choices.map((job) => {
+    const extra = job.client ? " — " + job.client : "";
+    return '<option value="' + esc(job.jobId) + '" data-address="' + esc(job.jobLabel) + '">' + esc(job.jobLabel + extra) + "</option>";
+  }).join("");
+  if (previousId) select.value = previousId;
+  if (previousId && select.value === previousId) return;
+  const byAddress = Array.from(select.options).find((opt) => {
+    const addr = opt.getAttribute("data-address") || "";
+    return addr && (addr === previousAddress || addr === previousId);
+  });
+  if (byAddress) { select.value = byAddress.value; return; }
+  if (!previousId && !previousAddress) return;
+  const extra = document.createElement("option");
+  extra.value = previousId;
+  extra.textContent = previousAddress || previousId;
+  extra.setAttribute("data-address", previousAddress || "");
+  select.appendChild(extra);
+  select.value = previousId;
 }
 
 function wireMaterials() {
-  const address = $("h_address");
-  if (!address) return;
-  address.setAttribute("list", "shared_jobs");
-  address.addEventListener("change", () => {
-    if (!address.value.trim()) return;
-    const result = rememberJob(jobs, address.value);
-    jobs = result.book;
+  fillJobList();
+}
+
+async function refreshSharedJobs() {
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) return false;
+  try {
+    const remote = await callBackend("/api/jobs", {});
+    if (!remote.ok || !remote.data || !Array.isArray(remote.data.jobs)) return false;
+    serverJobIds = remote.data.jobs.map((job) => job.jobId);
+    canEditJobs = remote.data.canEdit === true;
+    jobs = mergeServerJobs(jobs, remote.data.jobs);
     saveJobBook(jobs);
     fillJobList();
-  });
-  fillJobList();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function persist() {
@@ -634,7 +673,7 @@ function draw() {
       </section>
     </section>
     <section id="scope_panel" class="crew" hidden>
-      <p class="pilot">Bid tasks only. Prices are not shown.</p>
+      <p class="pilot">The job's bid tasks, material lists, and proposal links. Task prices are not shown.</p>
       <section class="card"><h2>Scope</h2>
         <p class="hint">${esc(scopeMessage || "Find the bid from where you are, or pick the job.")}</p>
         ${scopeHtml()}
@@ -642,8 +681,11 @@ function draw() {
           <button type="button" class="btn secondary" id="scope_find">Find bid from where I am</button>
         </div>
         <h3>Or pick a job</h3>
-        <div id="scope_jobs">${jobs.jobs.map((job) => '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>").join("") || "<p>No jobs saved on this phone yet.</p>"}</div>
+        <div id="scope_jobs">${jobButtons()}</div>
       </section>
+      ${jobDetailHtml()}
+      ${scheduleHtml()}
+      ${canEditJobs ? jobEditorHtml() : ""}
     </section>
     <section id="pto_panel" class="crew" hidden>
       ${ptoScreen()}
@@ -742,6 +784,10 @@ function draw() {
         if (health.data && typeof health.data.theme === "string") themeOverride = health.data.theme;
         serverOpen = !serverHealthy;
         timeMessage = serverHealthy ? "Connected to Robinson Electrical." : "Saved on this phone. The server did not answer.";
+        if (serverHealthy) {
+          scheduleLoaded = false;
+          await refreshSharedJobs();
+        }
         paintHoliday(themeOverride);
       } catch (err) {
         serverHealthy = false;
@@ -763,8 +809,13 @@ function draw() {
   $("ph_files").addEventListener("change", (event) => addFiles(event.target.files));
   $("scope_find").addEventListener("click", () => findScopeFromHere());
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
-    findScopeByJob(button.getAttribute("data-scope-job"), button.textContent);
+    openJobId = button.getAttribute("data-scope-job") || "";
+    findScopeByJob(openJobId);
   }));
+  root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
+  if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
+  if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
+  if ($("job_archive")) $("job_archive").addEventListener("click", () => archiveOpenJob());
   const ptoHours = $("pto_hours");
   if ($("pto_prev")) $("pto_prev").addEventListener("click", () => { shiftPtoMonth(-1); });
   if ($("pto_next")) $("pto_next").addEventListener("click", () => { shiftPtoMonth(1); });
@@ -1017,6 +1068,180 @@ function scopeHtml() {
   }).join("") + "</ol>";
 }
 
+function jobButtons() {
+  const rows = jobsForMaterials(jobs, serverJobIds);
+  if (!rows.length) return "<p>No jobs on the shared list yet.</p>";
+  return rows.map((job) => {
+    const who = job.client ? " — " + job.client : "";
+    return '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel + who) + "</button>";
+  }).join("");
+}
+
+function listBlock(kind) {
+  const lists = ((jobDetail && jobDetail.lists) || []).filter((row) => (row.listKind === "trim" ? "trim" : "materials") === kind);
+  const title = kind === "trim" ? "Trim list" : "Materials list";
+  if (!lists.length) return "<h3>" + title + "</h3><p>No " + (kind === "trim" ? "trim" : "materials") + " list saved for this job yet.</p>";
+  return "<h3>" + title + "</h3>" + lists.map((row) => {
+    const lines = (row.items || []).map((item) => "<li>" + esc(item.name) + " — " + esc(item.qty) + " " + esc(item.unit || "ea") + "</li>").join("");
+    const who = [row.date, row.employeeName].filter(Boolean).join(" · ");
+    return "<p><b>" + esc(who || "List") + "</b></p>" + (row.description ? "<p>" + esc(row.description) + "</p>" : "") + "<ul>" + (lines || "<li>No items</li>") + "</ul>";
+  }).join("");
+}
+
+function jobDetailHtml() {
+  if (!openJobId) return "";
+  const job = (jobs.jobs || []).find((item) => item.jobId === openJobId);
+  const label = (job && job.jobLabel) || (scopeView && scopeView.address) || "This job";
+  const files = (jobDetail && jobDetail.files) || [];
+  const proposalNote = jobDetail && jobDetail.proposalReason === "not-connected"
+    ? "<p>Proposal files are not connected yet.</p>"
+    : (files.length
+      ? files.map((file) => {
+        const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
+        return href
+          ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
+          : "<p>" + esc(file.name) + "</p>";
+      }).join("")
+      : "<p>No proposal file name matches this job.</p>");
+  const visits = (scheduleView.matched || []).filter((row) => row.jobId === openJobId);
+  const visitHtml = scheduleView.reason
+    ? ""
+    : (visits.length
+      ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? formatChicagoLabel(row.start) : "") + "</p>").join("")
+      : "<p>Nothing on the calendar matches this job.</p>");
+  return `<section class="card"><h2>${esc(label)}</h2>
+    <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${jobDetail && jobDetail.note ? "<p>" + esc(jobDetail.note) + "</p>" : ""}
+    ${listBlock("materials")}
+    ${listBlock("trim")}
+    <h3>Proposals</h3>
+    ${proposalNote}
+    <h3>On the calendar</h3>
+    ${visitHtml}
+  </section>`;
+}
+
+function scheduleHtml() {
+  if (scheduleView.reason === "calendar-id-missing" || scheduleView.reason === "calendar-not-shared") {
+    return `<section class="card"><h2>Calendar</h2><p>Joe's calendar is not connected yet. Share josephrobinson2003@gmail.com with the company account, permission "Make changes to events", and set the JOB_CALENDAR_ID script property.</p></section>`;
+  }
+  const flags = scheduleView.flagged || [];
+  if (!flags.length) return "";
+  const flagHtml = flags.map((row) => "<p><b>" + esc(row.title || "Event") + "</b> " + esc(row.reason === "ambiguous" ? "More than one job matches. Nothing was guessed." : "No saved job address matches. Nothing was guessed.") + (row.start ? "<br>" + esc(formatChicagoLabel(row.start)) : "") + "</p>").join("");
+  return `<section class="card"><h2>Calendar needs a match</h2>${flagHtml}</section>`;
+}
+
+function jobEditorHtml() {
+  const rows = (jobs.jobs || []).filter((job) => job.source === "server" && job.status !== "archived");
+  return `<section class="card"><h2>Shared jobs</h2>
+    <p class="hint">${esc(jobMessage || "Add or rename a job. Crew members pick from this list. Archiving hides it and keeps old lists attached.")}</p>
+    <div class="fields">
+      <div class="full"><label class="f" for="job_address">Address</label><input class="t" id="job_address" autocomplete="off"></div>
+      <div class="full"><label class="f" for="job_client">Client</label><input class="t" id="job_client" autocomplete="off"></div>
+      <div class="full"><label class="f" for="job_pm">Project manager</label><input class="t" id="job_pm" autocomplete="off"></div>
+    </div>
+    <input type="hidden" id="job_edit_id">
+    <div class="actions">
+      <button type="button" class="btn" id="job_add">Add job</button>
+      <button type="button" class="btn secondary" id="job_save">Save changes</button>
+      <button type="button" class="btn secondary" id="job_archive">Archive</button>
+    </div>
+    ${rows.map((job) => '<button type="button" class="listpick" data-job-edit="' + esc(job.jobId) + '">' + esc(job.jobLabel) + (job.client ? " — " + esc(job.client) : "") + "</button>").join("") || "<p>No server jobs yet.</p>"}
+  </section>`;
+}
+
+function fillJobEditor(jobId) {
+  const job = (jobs.jobs || []).find((item) => item.jobId === jobId);
+  if (!job || !$("job_address")) return;
+  $("job_edit_id").value = job.jobId;
+  $("job_address").value = job.jobLabel || "";
+  $("job_client").value = job.client || "";
+  $("job_pm").value = job.projectManager || "";
+}
+
+async function submitJob(renaming) {
+  const address = ($("job_address") && $("job_address").value || "").trim();
+  const client = ($("job_client") && $("job_client").value || "").trim();
+  const projectManager = ($("job_pm") && $("job_pm").value || "").trim();
+  const jobId = renaming ? (($("job_edit_id") && $("job_edit_id").value) || "") : "";
+  if (!address) { jobMessage = "Enter the address."; draw(); show("scope"); return; }
+  if (renaming && !jobId) { jobMessage = "Tap the job you want to rename first."; draw(); show("scope"); return; }
+  const remote = await callBackend("/api/jobs/upsert", { address, client, projectManager, jobId });
+  const error = remote.data && remote.data.error;
+  if (remote.signedOut) return;
+  if (error === "owner-only") jobMessage = "Only Joe can change the job list.";
+  else if (error === "duplicate-address") jobMessage = "That address is already a job.";
+  else if (error) jobMessage = "That job was not saved.";
+  else if (remote.data && remote.data.ok) {
+    jobMessage = renaming ? "Job renamed. Lists stay on the same job." : "Job added.";
+    await refreshSharedJobs();
+  } else jobMessage = "The server did not save that job. Deploy the new backend first.";
+  draw();
+  show("scope");
+}
+
+async function archiveOpenJob() {
+  const jobId = ($("job_edit_id") && $("job_edit_id").value) || "";
+  if (!jobId) { jobMessage = "Tap the job you want to archive first."; draw(); show("scope"); return; }
+  const remote = await callBackend("/api/jobs/archive", { jobId });
+  const error = remote.data && remote.data.error;
+  if (remote.signedOut) return;
+  if (error === "owner-only") jobMessage = "Only Joe can change the job list.";
+  else if (remote.data && remote.data.ok) {
+    jobMessage = "Job archived.";
+    if (openJobId === jobId) openJobId = "";
+    await refreshSharedJobs();
+  } else jobMessage = "That job was not archived.";
+  draw();
+  show("scope");
+}
+
+async function refreshSchedule() {
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    scheduleView = { matched: [], flagged: [], reason: "calendar-not-configured" };
+    return;
+  }
+  try {
+    const remote = await callBackend("/api/jobs/schedule", {});
+    if (remote.signedOut || !remote.data) return;
+    scheduleView = {
+      matched: remote.data.matched || [],
+      flagged: remote.data.flagged || [],
+      reason: remote.data.ok === false ? (remote.data.reason || "") : ""
+    };
+  } catch { /* keep the last calendar view */ }
+}
+
+async function loadJobDetail(jobId) {
+  jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "" };
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    jobDetail.note = "Connect the server to see this job's lists on every phone.";
+    return;
+  }
+  try {
+    const [lists, files, schedule] = await Promise.all([
+      callBackend("/api/materials", { jobId }),
+      callBackend("/api/jobs/proposals", { jobId }),
+      callBackend("/api/jobs/schedule", {})
+    ]);
+    if (lists.signedOut || files.signedOut || schedule.signedOut) return;
+    jobDetail.lists = (lists.data && lists.data.lists) || [];
+    jobDetail.files = (files.data && files.data.files) || [];
+    jobDetail.proposalReason = (files.data && files.data.reason) || "";
+    if (schedule.data) {
+      scheduleView = {
+        matched: schedule.data.matched || [],
+        flagged: schedule.data.flagged || [],
+        reason: schedule.data.ok === false ? (schedule.data.reason || "") : ""
+      };
+    }
+  } catch {
+    jobDetail.note = "The server did not answer.";
+  }
+}
+
 async function findScopeFromHere() {
   if (!state.locationOptIn) {
     scopeMessage = "Turn on location suggestions on Timecards, or pick the job below.";
@@ -1052,6 +1277,7 @@ async function loadScope(query) {
   if (!config.configured) {
     scopeView = null;
     scopeMessage = "No bid scope for this job. The server is not connected.";
+    if (openJobId) jobDetail = { jobId: openJobId, lists: [], files: [], note: "Connect the server to see this job's lists on every phone.", proposalReason: "" };
     draw(); show("scope");
     return;
   }
@@ -1068,6 +1294,7 @@ async function loadScope(query) {
     if (scope && scope.tasks && scope.tasks.length) {
       scopeView = { jobId: scope.jobId, address: scope.address, tasks: scope.tasks };
       scopeMessage = "Matched " + scope.address + ".";
+      if (scope.jobId) openJobId = scope.jobId;
     } else {
       scopeView = null;
       scopeMessage = "No bid scope for this job.";
@@ -1076,6 +1303,7 @@ async function loadScope(query) {
     scopeView = null;
     scopeMessage = "No bid scope for this job. The server did not answer.";
   }
+  if (openJobId) await loadJobDetail(openJobId);
   draw(); show("scope");
 }
 
@@ -1426,6 +1654,14 @@ function show(tab) {
   if (label) {
     const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker" };
     label.textContent = names[tab] || "Job Material List";
+  }
+  if (tab === "scope" && !scheduleLoaded) {
+    scheduleLoaded = true;
+    refreshSchedule().then(() => {
+      if (currentTab !== "scope") return;
+      draw();
+      show("scope");
+    }).catch(() => {});
   }
   if (tab === "pto" && !ptoQuiet) {
     syncPto().then(() => {
