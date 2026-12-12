@@ -115,6 +115,7 @@ async function boot(routes, seed, opts) {
   w.addEventListener("error", (e) => errors.push(String(e.error || e.message)));
   const ui = await import(pathToFileURL(new URL("js/crew-ui.js", root).pathname).href + "?run=" + run);
   openDoms.push(dom);
+  if (opts && opts.beforeStart) await opts.beforeStart(ui);
   const started = ui.startCrewApp();
   if (opts && opts.noWait) return { w, calls, bodies, errors, dom, started };
   await started;
@@ -836,4 +837,73 @@ maybe("an OneDrive that is really not connected is reported as the server's answ
   choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
   assert.equal(await waitFor(() => /0 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
   assert.match(statusText(w), /OneDrive is not connected/);
+});
+
+
+/* ---- 1.10.9: the app always opens ---- */
+maybe("a phone that starts with no signal, a job saved only on the phone, and no saved list still opens every tab (the 1.10.8 blank screen)", async () => {
+  const seed = (storage) => { storage.setItem("re_shared_jobs_v1", JSON.stringify({ jobs: [{ jobId: "job_local_1", jobLabel: "4410 Lindell Blvd", status: "active", source: "local" }] })); };
+  const offline = () => { throw new Error("Failed to fetch"); };
+  const { w, errors } = await boot({ "/api/health": offline, "/api/jobs": offline, "/api/timecards": offline, "/api/pto": offline, "/api/jobs/schedule": offline }, seed);
+  const panels = w.document.getElementById("crew_panels");
+  assert.equal(/could not open on this phone/.test(panels.textContent), false, panels.textContent.slice(0, 200));
+  for (const id of ["timecards_panel", "photos_panel", "scope_panel", "pto_panel"]) assert.ok(w.document.getElementById(id), id + " is drawn");
+  w.document.querySelector('[data-tab="scope"]').click();
+  await settle(30);
+  assert.match(w.document.getElementById("scope_panel").textContent, /4410 Lindell Blvd/);
+  assert.equal(/could not open/.test(w.document.getElementById("scope_panel").textContent), false);
+  assert.equal(errors.length, 0, errors.join("; "));
+});
+
+maybe("when one section fails to draw, it says why and every other tab still works", async () => {
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }), null, { beforeStart: (mod) => mod.setSectionFaultForTest("PTO") });
+  const pto = w.document.getElementById("pto_panel");
+  assert.match(pto.textContent, /This part could not open: test fault in PTO/);
+  assert.ok(pto.querySelector("[data-app-reload]"), "a Try again button");
+  assert.match(w.document.getElementById("timecards_panel").textContent, /off the clock|clocked in/i);
+  w.document.querySelector('[data-tab="scope"]').click();
+  await settle(30);
+  assert.ok(w.document.querySelector('[data-scope-job="job_rush"]'), "the jobs list still draws");
+  await openJob(w);
+  assert.ok(w.document.getElementById("job_detail_card"), "and jobs still open");
+  const kept = JSON.parse(w.localStorage.getItem("re_last_error") || "{}");
+  assert.equal(kept.where, "PTO", "the last error is kept for Joe to read");
+});
+
+maybe("leftover photo records from older versions do not stop the app from opening", async () => {
+  const { w } = await boot(baseRoutes(), null, { beforeStart: async () => {
+    const req = indexedDB.open("re_timecard_v1", 1);
+    await new Promise((resolve) => { req.onupgradeneeded = () => { req.result.createObjectStore("book"); req.result.createObjectStore("photos"); }; req.onsuccess = resolve; });
+    const db = req.result;
+    await new Promise((resolve) => { const tx = db.transaction("book", "readwrite"); tx.objectStore("book").put({ photos: [null, 7, { foo: 1 }, { photoId: "photo_ok", jobId: "job_rush", status: "saved-on-phone", fileName: "x.jpg" }], ptoRequests: "bad" }, "state"); tx.oncomplete = resolve; });
+  } });
+  for (const id of ["timecards_panel", "photos_panel", "scope_panel", "pto_panel"]) assert.ok(w.document.getElementById(id), id);
+  assert.equal(/could not open/.test(w.document.getElementById("crew_panels").textContent), false);
+});
+
+
+maybe("Retry shrinks a full-size photo that an older version saved before sending it", async () => {
+  let fail = true;
+  const { w, calls, bodies } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => (fail ? { status: 400, error: "unmatched-contractor" } : UPLOAD_OK())))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  const big = new Uint8Array(1600000); big[0] = 0xff; big[1] = 0xd8; big[2] = 0xff; big[3] = 9;
+  choosePhotos(w, w.document.getElementById("job_photo_files"), [new w.File([big], "IMG_big.jpg", { type: "image/jpeg" })]);
+  assert.equal(await waitFor(() => /0 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
+  const first = uploadBodies(calls, bodies)[0];
+  assert.ok(first.contentBase64.length > 2000000, "without image support the original was kept");
+  const realBitmap = globalThis.createImageBitmap;
+  const realCanvas = globalThis.OffscreenCanvas;
+  globalThis.createImageBitmap = async () => ({ width: 4032, height: 3024, close() {} });
+  globalThis.OffscreenCanvas = class { getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([new Uint8Array([1, 2, 3])]); } };
+  try {
+    fail = false;
+    w.document.getElementById("job_photo_upload").click();
+    assert.equal(await waitFor(() => /1 of 1 uploaded/.test(statusText(w))), true, statusText(w));
+    const sent = uploadBodies(calls, bodies).pop();
+    assert.equal(sent.contentBase64, "AQID", "the retry sent the shrunk copy");
+  } finally {
+    globalThis.createImageBitmap = realBitmap;
+    globalThis.OffscreenCanvas = realCanvas;
+  }
 });
