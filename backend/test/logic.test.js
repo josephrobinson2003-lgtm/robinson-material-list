@@ -1389,3 +1389,175 @@ test("item info keeps the download link for the server only, and folder listings
   assert.equal(Object.keys(many).some((k) => k.includes("Accounting")), false);
 });
 
+
+
+/* ---- 1.10.5: server cache for the jobs list and the job screen ---- */
+function fakeCache(limit) {
+  const store = new Map();
+  const stats = { gets: 0, puts: 0, removes: 0, biggest: 0 };
+  return {
+    store, stats,
+    get(key) { stats.gets += 1; return store.has(key) ? store.get(key) : null; },
+    put(key, value) {
+      if (String(value).length > (limit || 100000)) throw new Error("Argument too large: value");
+      stats.puts += 1; stats.biggest = Math.max(stats.biggest, String(value).length); store.set(key, String(value));
+    },
+    remove(key) { stats.removes += 1; store.delete(key); }
+  };
+}
+
+function cachedJobDeps(options) {
+  const opts = options || {};
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  ada.directory[0].role = "owner";
+  const jobs = [{ jobId: "job_rush", address: "1201 Rushmore, Sikeston, MO 63801", client: "BluSky Restoration", status: "active" }];
+  const deps = memoryDeps({ employees: ada.directory, graph: true });
+  const counts = { jobReads: 0, manyCalls: 0, proposalReads: 0 };
+  deps.counts = counts;
+  deps.jobsRows = jobs;
+  deps.listJobs = () => { counts.jobReads += 1; return deps.jobsRows; };
+  deps.saveJobs = (rows) => { deps.jobsRows = rows; };
+  deps.listContractorFolders = () => ({ ok: true, names: ["BluSky", "MAI Flips"] });
+  const root = "Desktop/Robinson Electrical/Jobs/BluSky";
+  const listing = {};
+  listing[root] = [{ id: "f1", name: "1201 Rushmore, Sikeston", folder: true }];
+  listing[root + "/1201 Rushmore, Sikeston"] = [{ id: "2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713", name: "PN0226.pdf", webUrl: "https://onedrive.live.com/x" }, { id: "d1", name: "Photos", folder: true }];
+  listing[root + "/1201 Rushmore, Sikeston/Photos/Pre"] = [{ id: "p1", name: "pre1.jpg" }];
+  deps.listing = listing;
+  deps.graphListMany = (list) => { counts.manyCalls += 1; const out = {}; list.forEach((p) => { out[p] = deps.listing[p] || []; }); return out; };
+  deps.listJobFolderFiles = () => ({ ok: true, files: [] });
+  deps.listProposalFiles = () => { counts.proposalReads += 1; return { ok: true, files: [] }; };
+  deps.listJobEvents = () => ({ ok: true, events: [] });
+  deps.data.materials = [{ listId: "L1", jobId: "job_rush", listKind: "materials", savedAt: "2026-12-01T00:00:00Z", itemsJson: JSON.stringify([{ name: "Box é", qty: 2, unit: "ea" }]) }];
+  if (opts.cache !== false) deps.cache = opts.cache || fakeCache();
+  return deps;
+}
+const detailReq = (token, extra) => ({ method: "POST", path: "/api/jobs/detail", token: token || "ada-token-12345678", body: Object.assign({ jobId: "job_rush" }, extra || {}) });
+
+test("the job screen is cached about five minutes, timing says hit or miss, and a hit does no Graph work", () => {
+  const deps = cachedJobDeps();
+  const first = logic.handleRequest(detailReq(), deps);
+  assert.equal(first.status, 200);
+  assert.equal(first.timing.cache, "miss");
+  const manyAfterFirst = deps.counts.manyCalls;
+  assert.equal(manyAfterFirst, 1);
+  const second = logic.handleRequest(detailReq(), deps);
+  assert.equal(second.timing.cache, "hit");
+  assert.equal(typeof second.timing.total, "number");
+  assert.equal(deps.counts.manyCalls, manyAfterFirst, "a hit makes no Graph call");
+  assert.equal(deps.counts.proposalReads, 1);
+  const strip = (res) => JSON.stringify(Object.assign({}, res, { timing: null }));
+  assert.equal(strip(second), strip(first));
+  assert.equal(second.proposals.files[0].name, "PN0226.pdf");
+  assert.equal(second.lists.lists[0].items[0].name, "Box é", "non-ASCII text survives the cache");
+  const withoutSchedule = logic.handleRequest(detailReq("", { withSchedule: false }), deps);
+  assert.equal(withoutSchedule.timing.cache, "miss");
+  assert.equal(withoutSchedule.schedule, null);
+  const plain = cachedJobDeps({ cache: false });
+  assert.equal(logic.handleRequest(detailReq(), plain).timing.cache, "off");
+});
+
+test("the token is checked before any cache read, so a bad token never sees cached data", () => {
+  const cache = fakeCache();
+  const deps = cachedJobDeps({ cache });
+  assert.equal(logic.handleRequest(detailReq(), deps).status, 200);
+  const before = cache.stats.gets;
+  for (const body of [detailReq("bad-token-123456"), detailReq("another-bad-token-1")]) {
+    const res = logic.handleRequest(body, deps);
+    assert.equal(res.status, 401);
+    assert.equal(res.jobId, undefined);
+    assert.equal(res.proposals, undefined);
+  }
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs", token: "bad-token-123456", body: {} }, deps).status, 401);
+  assert.equal(cache.stats.gets, before, "no cache read happened for the rejected calls");
+});
+
+test("a big job screen is split into chunks under the 100KB cache limit and comes back whole", () => {
+  const cache = fakeCache(100000);
+  const deps = cachedJobDeps({ cache });
+  const items = [];
+  for (let i = 0; i < 3500; i += 1) items.push({ name: "Item number " + i + " with a long description é", qty: i, unit: "ea" });
+  deps.data.materials = [{ listId: "L1", jobId: "job_rush", listKind: "materials", savedAt: "2026-12-01T00:00:00Z", itemsJson: JSON.stringify(items) }];
+  const first = logic.handleRequest(detailReq(), deps);
+  assert.equal(first.status, 200);
+  assert.equal(first.timing.cache, "miss");
+  assert.ok(JSON.stringify(first).length > 100000, "the answer is over 100KB");
+  assert.ok(cache.stats.biggest <= 90010, "no stored value is over the chunk size");
+  assert.ok([...cache.store.keys()].some((key) => /#1$/.test(key)), "more than one chunk was stored");
+  const second = logic.handleRequest(detailReq(), deps);
+  assert.equal(second.timing.cache, "hit");
+  assert.equal(second.lists.lists[0].items.length, 3500);
+  assert.equal(second.lists.lists[0].items[3499].name, "Item number 3499 with a long description é");
+  cache.store.delete([...cache.store.keys()].find((key) => /#1$/.test(key)));
+  assert.equal(logic.handleRequest(detailReq(), deps).timing.cache, "miss", "a missing chunk is a miss, never half an answer");
+});
+
+test("uploads, list saves, and T&M saves drop that job's cached screen; file-away and job edits drop everything", () => {
+  const deps = cachedJobDeps();
+  const warm = () => { logic.handleRequest(detailReq(), deps); return logic.handleRequest(detailReq(), deps).timing.cache; };
+  assert.equal(warm(), "hit");
+
+  const upload = logic.handleRequest({ method: "POST", path: "/api/job-photos/contractors/BluSky%20Restoration/jobs/1201%20Rushmore%2C%20Sikeston%2C%20MO%2063801/stages/pre", token: "ada-token-12345678", body: { jobId: "job_rush", contentBase64: "QUJD", dateStamp: "2026-12-12", uniqueId: "u1" } }, deps);
+  assert.equal(upload.status, 202, JSON.stringify(upload));
+  assert.equal(logic.handleRequest(detailReq(), deps).timing.cache, "miss", "an upload clears the job");
+  assert.equal(warm(), "hit");
+
+  const saved = logic.handleRequest({ method: "POST", path: "/api/materials", token: "ada-token-12345678", body: { address: "1201 Rushmore, Sikeston, MO 63801", jobId: "job_rush", listKind: "materials", items: [{ name: "Box", qty: 1, unit: "ea" }] } }, deps);
+  assert.equal(saved.status, 202, JSON.stringify(saved));
+  assert.equal(logic.handleRequest(detailReq(), deps).timing.cache, "miss", "saving a list clears the job");
+  assert.equal(warm(), "hit");
+
+  const filed = logic.handleRequest({ method: "POST", path: "/api/jobs/file", token: "ada-token-12345678", body: { jobId: "job_rush" } }, deps);
+  assert.equal(filed.status, 200, JSON.stringify(filed));
+  assert.equal(logic.handleRequest(detailReq(), deps).timing.cache, "miss", "filing away clears the job screens");
+  assert.equal(warm(), "hit");
+
+  const edited = logic.handleRequest({ method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678", body: { address: "99 New St, Ballwin, MO 63011", client: "BluSky Restoration" } }, deps);
+  assert.equal(edited.status, 200, JSON.stringify(edited));
+  assert.equal(logic.handleRequest(detailReq(), deps).timing.cache, "miss", "a job edit clears the job screens");
+});
+
+test("the jobs list is cached about two minutes, edits read fresh rows, and any change shows on the next list", () => {
+  const cache = fakeCache();
+  const deps = cachedJobDeps({ cache });
+  const list = () => logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  const a = list();
+  assert.equal(a.timing.cache, "miss");
+  const reads = deps.counts.jobReads;
+  const b = list();
+  assert.equal(b.timing.cache, "hit");
+  assert.equal(deps.counts.jobReads, reads, "the sheet is not read on a hit");
+  assert.equal(b.jobs.length, 1);
+  assert.equal(b.jobs[0].jobId, "job_rush");
+  const before = deps.counts.jobReads;
+  const added = logic.handleRequest({ method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678", body: { address: "99 New St, Ballwin, MO 63011", client: "BluSky Restoration" } }, deps);
+  assert.equal(added.status, 200);
+  assert.ok(deps.counts.jobReads > before, "an edit reads the sheet, not the cache");
+  const c = list();
+  assert.equal(c.timing.cache, "miss");
+  assert.equal(c.jobs.length, 2);
+  assert.equal(list().timing.cache, "hit");
+  const archived = logic.handleRequest({ method: "POST", path: "/api/jobs/archive", token: "ada-token-12345678", body: { jobId: "job_rush" } }, deps);
+  assert.equal(archived.status, 200);
+  assert.equal(list().jobs.length, 1);
+});
+
+test("a detail answer with a failed part is not cached", () => {
+  const deps = cachedJobDeps();
+  deps.listProposalFiles = () => { throw new Error("graph down"); };
+  const first = logic.handleRequest(detailReq(), deps);
+  assert.equal(first.status, 200);
+  assert.equal(first.timing.cache, "miss-not-stored");
+  deps.listProposalFiles = () => ({ ok: true, files: [] });
+  const second = logic.handleRequest(detailReq(), deps);
+  assert.equal(second.timing.cache, "miss");
+  assert.equal(second.proposals.files[0].name, "PN0226.pdf");
+});
+
+test("the live script wraps CacheService for the cache and the phone warm-up route needs no token", () => {
+  const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
+  assert.match(code, /cache: scriptCacheDep_\(\)/);
+  assert.match(code, /CacheService\.getScriptCache\(\)/);
+  assert.equal(logic.handleRequest({ method: "GET", path: "/api/health", token: "", body: {} }, memoryDeps({ employees: [] })).status, 200);
+});
+

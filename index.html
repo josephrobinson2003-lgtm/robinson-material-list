@@ -233,6 +233,9 @@ details.cat .badge.zero{background:#c9d2e0}
 .load-ring{display:block;color:var(--navy)}
 .load-track{stroke:var(--accent);stroke-width:1.5;stroke-dasharray:2 4;opacity:.7}
 .load-label{margin:0;font-weight:700;letter-spacing:.3px;color:var(--navy)}
+.updating-hint{margin:.1rem 0 .4rem;font-size:.8rem;font-weight:600;color:#5b6b86}
+@media (prefers-color-scheme: dark){.updating-hint{color:#aab8d4}}
+:root[data-theme="dark"] .updating-hint{color:#aab8d4}
 .load-spin{transform-box:view-box;transform-origin:50% 50%;animation:load-spin 3.2s linear infinite}
 .load-icon{transform-box:fill-box}
 @keyframes load-spin{to{transform:rotate(360deg)}}

@@ -145,6 +145,18 @@ function scriptProperties_() {
   return PropertiesService.getScriptProperties();
 }
 
+/** Thin wrapper over CacheService for the job screen and jobs list. Any failure reads as a cache miss. */
+function scriptCacheDep_() {
+  var store = null;
+  try { store = CacheService.getScriptCache(); } catch (err) { store = null; }
+  if (!store) return null;
+  return {
+    get: function (key) { try { return store.get(key); } catch (err) { return null; } },
+    put: function (key, value, seconds) { try { store.put(key, value, seconds); } catch (err) { /* too big or busy: skip */ } },
+    remove: function (key) { try { store.remove(key); } catch (err) { /* it expires by itself */ } }
+  };
+}
+
 function liveDeps() {
   return {
     employees: function () { return readEmployees_(); },
@@ -152,6 +164,7 @@ function liveDeps() {
     saveTimecards: function (employeeId, dutyDate, rows) { replaceDay_(employeeId, dutyDate, rows); },
     listMaterials: function () { return readSheet_("Materials", MATERIAL_HEADERS); },
     saveMaterial: function (row) { appendRow_("Materials", MATERIAL_HEADERS, row); },
+    cache: scriptCacheDep_(),
     listJobs: function () { return readSheet_("Jobs", JOB_HEADERS); },
     saveJobs: function (rows) { saveJobs_(rows); },
     jobsCrewEdit: function () { return (scriptProperties_().getProperty("JOBS_CREW_EDIT") || "") === "yes"; },

@@ -15,6 +15,7 @@ import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
 import { flushQueue } from "./sync-queue.js";
 import { loadingHtml, safeSection } from "./loading.js";
+import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
@@ -48,6 +49,16 @@ let jobHistoryPushed = false;
 /** Startup: nothing is drawn until the phone's copy and the server's jobs are read, so show the loading ring first. */
 let appStarting = true;
 let jobsLoading = true;
+/** Stale-while-revalidate: true while a saved copy is on screen and the server is being asked again. */
+let jobsUpdating = false;
+let listSignature = "";
+let jobsListChanged = false;
+const inflightDetail = new Map();
+const detailStamps = new Map();
+let allStamp = 0;
+let prefetcher = null;
+let prefetchWired = false;
+const REVALIDATE_AFTER_MS = 15000;
 let ptoInitialLoading = false;
 let tcInitialLoading = true;
 let materialsInitialLoading = true;
@@ -82,6 +93,8 @@ function esc(value) {
 function $(id) { return document.getElementById(id); }
 
 export async function startCrewApp() {
+  // Warm-up: the health call goes out first so the server container is awake before the jobs call needs it.
+  const healthWarm = refreshServerHealth();
   bookStore = createBrowserStore();
   blobStore = createBrowserBlobStore();
   const loaded = await bookStore.load();
@@ -96,14 +109,17 @@ export async function startCrewApp() {
     } catch { /* keep blank */ }
   }
   jobs = loadJobBook();
+  applyCachedJobList();
+  wirePrefetch();
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
   try { draw(); restoreTab(); } catch { /* the loading ring in the page stays until the first good draw */ }
-  await refreshServerHealth();
-  await refreshSharedJobs();
+  await Promise.all([healthWarm, refreshSharedJobs()]);
   appStarting = false;
   jobsLoading = false;
+  jobsUpdating = false;
   tcInitialLoading = false;
   materialsInitialLoading = false;
+  try { draw(); restoreTab(); } catch { /* the full draw below runs again */ }
   const flushed = await flushQueue(state, unconfiguredBackend());
   state = flushed.state;
   try {
@@ -129,7 +145,9 @@ export async function startCrewApp() {
     submitMaterial(list) {
       const config = readDeviceConfig(localStorage);
       if (!config.configured) return Promise.resolve({ ok: false, reason: "not-configured" });
-      return callBackend("/api/materials", materialPayload(list));
+      const savedJob = (list && (list.jobId || (list.address ? jobIdForLabel(list.address) : ""))) || "";
+      invalidateJob(savedJob);
+      return callBackend("/api/materials", materialPayload(list)).then((result) => { invalidateJob(savedJob); return result; });
     }
   };
   window.RobinsonJobs = {
@@ -188,7 +206,14 @@ async function refreshSharedJobs() {
   if (!config.configured) return false;
   try {
     const remote = await callBackend("/api/jobs", {});
-    if (!remote.ok || !remote.data || !Array.isArray(remote.data.jobs)) return false;
+    if (!remote.ok || !remote.data || !Array.isArray(remote.data.jobs)) { jobsUpdating = false; clearUpdatingHints(); return false; }
+    const signature = signatureOf(remote.data);
+    const unchanged = !!listSignature && signature === listSignature;
+    listSignature = signature;
+    jobsListChanged = !unchanged;
+    try { jobCache().putList(remote.data); } catch { /* the phone copy is only a speed-up */ }
+    jobsUpdating = false;
+    if (unchanged) { clearUpdatingHints(); return true; }
     serverJobIds = remote.data.jobs.filter((job) => job.status !== "filed").map((job) => job.jobId);
     canEditJobs = remote.data.canEdit === true;
     jobs = mergeServerJobs(jobs, remote.data.jobs);
@@ -196,8 +221,103 @@ async function refreshSharedJobs() {
     fillJobList();
     return true;
   } catch {
+    jobsUpdating = false;
+    clearUpdatingHints();
     return false;
   }
+}
+
+/** The phone's per-user cache. It does nothing until a server address and token are saved. */
+function jobCache() {
+  const config = readDeviceConfig(localStorage);
+  return createJobCache(localStorage, config.configured ? config.token : "");
+}
+
+function applyCachedJobList() {
+  try {
+    const cache = jobCache();
+    if (!cache.enabled) return;
+    cache.pruneOtherUsers();
+    const entry = cache.getList();
+    if (!entry || !entry.data || !Array.isArray(entry.data.jobs)) return;
+    serverJobIds = entry.data.jobs.filter((job) => job.status !== "filed").map((job) => job.jobId);
+    canEditJobs = entry.data.canEdit === true;
+    jobs = mergeServerJobs(jobs, entry.data.jobs);
+    listSignature = signatureOf(entry.data);
+    jobsUpdating = true;
+  } catch { /* no saved copy: the server answer fills the list */ }
+}
+
+function updatingHintHtml() {
+  return '<p class="updating-hint" data-updating="1" role="status">Updating…</p>';
+}
+
+function clearUpdatingHints() {
+  try { document.querySelectorAll("[data-updating]").forEach((node) => node.remove()); } catch { /* nothing drawn */ }
+}
+
+function detailStamp(jobId) {
+  return allStamp + ":" + (detailStamps.get(jobId) || 0);
+}
+
+/** A change on this phone (upload, filing, list save): forget that job's saved screen, and ignore any answer already on its way. */
+function invalidateJob(jobId) {
+  if (!jobId) { invalidateAllJobs(); return; }
+  detailStamps.set(jobId, (detailStamps.get(jobId) || 0) + 1);
+  try { jobCache().dropDetail(jobId); } catch { /* nothing saved */ }
+}
+
+function invalidateAllJobs() {
+  allStamp += 1;
+  listSignature = "";
+  try { const cache = jobCache(); cache.dropAllDetails(); cache.dropList(); } catch { /* nothing saved */ }
+}
+
+/** One server call per job at a time: a prefetch and a tap on the same job share it. */
+function fetchJobDetail(jobId) {
+  if (inflightDetail.has(jobId)) return inflightDetail.get(jobId);
+  const request = callBackend("/api/jobs/detail", { jobId });
+  inflightDetail.set(jobId, request);
+  const clear = () => { if (inflightDetail.get(jobId) === request) inflightDetail.delete(jobId); };
+  request.then(clear, clear);
+  return request;
+}
+
+async function prefetchJobDetail(jobId) {
+  const cache = jobCache();
+  if (!cache.enabled || cache.isFresh(jobId)) return;
+  const stamp = detailStamp(jobId);
+  const remote = await fetchJobDetail(jobId);
+  if (!remote || remote.signedOut) return;
+  const data = remote.data;
+  if (data && data.ok === true && detailStamp(jobId) === stamp) jobCache().putDetail(jobId, data);
+}
+
+function queuePrefetch(ids) {
+  if (!readDeviceConfig(localStorage).configured) return;
+  if (!prefetcher) prefetcher = createPrefetcher(3, prefetchJobDetail);
+  prefetcher.add(ids);
+}
+
+/** Open a contractor and its jobs load in the background (3 at a time). Touching a job row loads that one right away. */
+function wirePrefetch() {
+  if (prefetchWired || typeof document === "undefined") return;
+  prefetchWired = true;
+  document.addEventListener("toggle", (event) => {
+    const node = event.target;
+    if (!node || !node.matches || !node.matches("details[data-group]") || !node.open) return;
+    const ids = Array.from(node.children)
+      .filter((child) => child.matches && child.matches("[data-scope-job]"))
+      .map((child) => child.getAttribute("data-scope-job"))
+      .slice(0, 15);
+    if (ids.length) queuePrefetch(ids);
+  }, true);
+  const early = (event) => {
+    const row = event.target && event.target.closest ? event.target.closest("[data-scope-job]") : null;
+    if (row) queuePrefetch([row.getAttribute("data-scope-job")]);
+  };
+  document.addEventListener("touchstart", early, { capture: true, passive: true });
+  document.addEventListener("pointerdown", early, { capture: true, passive: true });
 }
 
 async function persist() {
@@ -438,6 +558,7 @@ async function callBackend(path, body) {
 }
 
 async function rejectToken() {
+  try { jobCache().dropUser(); } catch { /* nothing saved */ }
   clearDeviceConfig(localStorage);
   state = forgetEmployeeSession(state);
   serverHealthy = false;
@@ -925,7 +1046,7 @@ function draw() {
       if (state.photos[i].status === "uploaded") continue;
       const result = await uploadPhoto(state.photos[i], transport);
       state.photos[i] = result.photo;
-      if (result.ok) sent += 1; else if (transport.configured) failed += 1;
+      if (result.ok) { sent += 1; invalidateJob((result.photo && result.photo.jobId) || ""); } else if (transport.configured) failed += 1;
     }
     photoMessage = !transport.configured
       ? "Not connected. Photos stay on this phone. Nothing was uploaded."
@@ -1179,6 +1300,7 @@ function photoStageHtml() {
 /** The jobs list: contractors, the bid finder, the calendar, and Joe's editor. */
 function jobListHtml() {
   return `<section class="card"><h2>Jobs</h2>
+        ${jobsUpdating ? updatingHintHtml() : ""}
         <p class="hint">${esc(scopeMessage || "Open a contractor, then pick the job.")}</p>
         ${scopeHtml()}
         <div class="actions">
@@ -1319,6 +1441,7 @@ function jobDetailHtml() {
   }
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${jobDetail && jobDetail.updating ? updatingHintHtml() : ""}
     ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
     ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
     ${fileButton}
@@ -1389,6 +1512,7 @@ async function submitJob(renaming) {
   else if (error) jobMessage = "That job was not saved.";
   else if (remote.data && remote.data.ok) {
     jobMessage = renaming ? "Job renamed. Lists stay on the same job." : "Job added.";
+    invalidateAllJobs();
     await refreshSharedJobs();
   } else jobMessage = "The server did not save that job. Deploy the new backend first.";
   draw();
@@ -1405,6 +1529,7 @@ async function archiveOpenJob() {
   else if (remote.data && remote.data.ok) {
     jobMessage = "Job archived.";
     if (openJobId === jobId) openJobId = "";
+    invalidateAllJobs();
     await refreshSharedJobs();
   } else jobMessage = "That job was not archived.";
   draw();
@@ -1454,21 +1579,28 @@ function applyJobDetail(jobId, data) {
 }
 
 /** One server call for the whole job screen. Returns "detail", "legacy" (server before 1.10.3), or "failed". */
-async function loadJobScreen(jobId) {
+async function loadJobScreen(jobId, options) {
+  const opts = options || {};
+  const stamp = detailStamp(jobId);
   const config = readDeviceConfig(localStorage);
   if (!config.configured) {
     jobDetail = { jobId, lists: [], files: [], note: "Connect the server to see this job's lists on every phone.", proposalReason: "", listsFailed: false };
     return "failed";
   }
   let remote;
-  try { remote = await callBackend("/api/jobs/detail", { jobId }); }
+  try { remote = await fetchJobDetail(jobId); }
   catch {
     jobDetail = { jobId, lists: [], files: [], note: "The server did not answer. Tap the job again to retry.", proposalReason: "", listsFailed: true };
     return "failed";
   }
   if (remote.signedOut) return "failed";
   const data = remote.data || {};
-  if (data.ok === true) { applyJobDetail(jobId, data); return "detail"; }
+  if (data.ok === true) {
+    if (detailStamp(jobId) === stamp) { try { jobCache().putDetail(jobId, data); } catch { /* the phone copy is only a speed-up */ } }
+    if (opts.cachedSig && signatureOf(data) === opts.cachedSig) return "unchanged";
+    applyJobDetail(jobId, data);
+    return "detail";
+  }
   if (data.error === "not-found") return "legacy";
   jobDetail = { jobId, lists: [], files: [], note: "Could not open this job (" + (data.error || serverFailure(remote) || "no answer") + "). Tap the job again to retry.", proposalReason: "", listsFailed: true };
   return "failed";
@@ -1569,11 +1701,14 @@ async function fileJob(jobId, filing) {
     draw(); show("scope");
     return;
   }
+  invalidateJob(jobId);
+  try { jobCache().dropList(); } catch { /* nothing saved */ }
+  listSignature = "";
   scopeMessage = filing
     ? (remote.data && remote.data.folderMoved ? "Filed. The job folder moved to Completed." : "Filed on the job list. The OneDrive folder was not there to move.")
     : "This job is active again.";
   await refreshSharedJobs();
-  await loadJobDetail(jobId);
+  await reloadJobDetail(jobId);
   draw(); show("scope");
   scrollToJobDetail();
 }
@@ -1592,8 +1727,15 @@ async function uploadJobStagePhotos(fileList) {
     await uploadPhoto(planned.photo, photoTransport());
   }
   await persist();
-  await loadJobDetail(saved.jobId);
+  invalidateJob(saved.jobId);
+  await reloadJobDetail(saved.jobId);
   draw(); show("scope");
+}
+
+/** After a change on this phone: skip the saved copy and read the job again in one call (old servers: the three-call way). */
+async function reloadJobDetail(jobId) {
+  const how = await loadJobScreen(jobId);
+  if (how === "legacy") await loadJobDetail(jobId);
 }
 
 function rememberJobList(jobId) {
@@ -1637,16 +1779,39 @@ async function pickScopeJob(jobId) {
   scopeView = null;
   scopeMessage = "Opening this job…";
   jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true };
+  const saved = jobCache();
+  const cachedEntry = saved.enabled ? saved.getDetail(jobId) : null;
+  let before = null;
+  if (cachedEntry) {
+    try {
+      applyJobDetail(jobId, cachedEntry.data);
+      jobDetail.updating = true;
+      before = { jobDetail, scopeView, scopeMessage, scheduleView };
+    } catch { jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true }; }
+  }
+  const showingSaved = !!before;
   const mine = ++scopeSeq;
   if (!jobHistoryPushed) {
     try { history.pushState({ jobView: jobId }, ""); jobHistoryPushed = true; } catch { jobHistoryPushed = false; }
   }
   try {
     draw(); show("scope"); scrollToJobDetail();
-    const how = await loadJobScreen(jobId);
+    if (showingSaved && saved.ageOf(jobId) < REVALIDATE_AFTER_MS) {
+      jobDetail = Object.assign({}, jobDetail, { updating: false });
+      clearUpdatingHints();
+      return;
+    }
+    const how = await loadJobScreen(jobId, { cachedSig: showingSaved ? signatureOf(cachedEntry.data) : "" });
     if (mine !== scopeSeq) return;
-    if (how === "legacy") await loadScope({ jobId }, mine);
-    else { draw(); show("scope"); }
+    if (how === "unchanged") {
+      jobDetail = Object.assign({}, jobDetail, { updating: false });
+      clearUpdatingHints();
+    } else if (how === "legacy") await loadScope({ jobId }, mine);
+    else if (how === "failed" && showingSaved) {
+      jobDetail = Object.assign({}, before.jobDetail, { updating: false, screenError: "Could not refresh. Showing the copy saved on this phone." });
+      scopeView = before.scopeView; scopeMessage = before.scopeMessage; scheduleView = before.scheduleView;
+      draw(); show("scope");
+    } else { draw(); show("scope"); }
   } catch (err) {
     if (mine !== scopeSeq) return;
     scopeMessage = "Could not open this job: " + ((err && err.message) || "unexpected error") + ".";

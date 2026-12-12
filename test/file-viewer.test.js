@@ -81,8 +81,8 @@ test("job pages show buttons, not OneDrive links, and 1.10.3 ships the viewer", 
   const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(sw, /\.\/js\/file-viewer\.js/);
   const gradle = readFileSync(new URL("../native/android/app/build.gradle", import.meta.url), "utf8");
-  assert.match(gradle, /versionCode 21/);
-  assert.match(gradle, /versionName "1\.10\.4"/);
+  assert.match(gradle, /versionCode 22/);
+  assert.match(gradle, /versionName "1\.10\.5"/);
   const plugin = readFileSync(new URL("../native/android/app/src/main/java/com/robinsonelectrical/crew/FileOpenerPlugin.java", import.meta.url), "utf8");
   assert.match(plugin, /name = "RobinsonFileOpener"/);
   assert.match(plugin, /FileProvider\.getUriForFile/);
@@ -123,4 +123,23 @@ test("a tapped job opens its own screen with one server call, and back returns t
   assert.match(activity, /OnBackPressedCallback/);
   assert.match(activity, /canGoBack\(\)/);
   assert.match(activity, /goBack\(\)/);
+});
+
+test("1.10.5 invalidates the saved job screen after changes and warms the server on launch", () => {
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /const healthWarm = refreshServerHealth\(\);/);
+  assert.ok(ui.indexOf("const healthWarm") < ui.indexOf("await bookStore.load()"), "the warm-up goes out before the phone's own data is read");
+  const upload = ui.slice(ui.indexOf("async function uploadJobStagePhotos"), ui.indexOf("async function reloadJobDetail"));
+  assert.ok(upload.indexOf("invalidateJob(saved.jobId)") > 0 && upload.indexOf("invalidateJob(saved.jobId)") < upload.indexOf("reloadJobDetail"));
+  const filing = ui.slice(ui.indexOf("async function fileJob"), ui.indexOf("async function uploadJobStagePhotos"));
+  assert.match(filing, /invalidateJob\(jobId\)/);
+  assert.match(filing, /dropList\(\)/);
+  assert.match(ui, /invalidateJob\(\(result\.photo && result\.photo\.jobId\) \|\| ""\)/);
+  assert.match(ui, /invalidateAllJobs\(\);\n    await refreshSharedJobs\(\);/);
+  assert.match(ui, /dropUser\(\)/);
+  assert.match(ui, /createPrefetcher\(3, prefetchJobDetail\)/);
+  const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
+  assert.match(sw, /\.\/js\/job-cache\.js/);
+  const cacheSource = readFileSync(new URL("../js/job-cache.js", import.meta.url), "utf8");
+  assert.equal(/setInterval|setTimeout/.test(cacheSource), false, "the cache module starts no timers");
 });
