@@ -206,6 +206,53 @@ function graphItemInfo_(itemId) {
   };
 }
 
+/** Item details plus the preview links for several photos, in one parallel round. thumbUrl is for the server only. */
+function graphPhotoInfos_(ids, size) {
+  var wanted = size === "large" ? "large" : "medium";
+  var token = microsoftService_().getAccessToken();
+  var requests = (ids || []).map(function (id) {
+    if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(id || ""))) throw new Error("info-bad-id");
+    return { url: "https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(id) + "?$expand=thumbnails", headers: { Authorization: "Bearer " + token }, muteHttpExceptions: true };
+  });
+  if (!requests.length) return [];
+  var responses = UrlFetchApp.fetchAll(requests);
+  return responses.map(function (response, index) {
+    var code = response.getResponseCode();
+    if (code === 404) return { ok: false, reason: "photo-not-found" };
+    if (code < 200 || code >= 300) return { ok: false, reason: "info-" + code };
+    var item = {};
+    try { item = JSON.parse(response.getContentText() || "{}"); } catch (err) { return { ok: false, reason: "info-unreadable" }; }
+    var set = item.thumbnails && item.thumbnails[0];
+    var link = set && set[wanted] && set[wanted].url ? set[wanted].url : "";
+    return {
+      ok: true,
+      id: item.id || ids[index],
+      name: item.name || "",
+      size: item.size,
+      isFile: !!item.file && !item.folder,
+      parentPath: (item.parentReference && item.parentReference.path) || "",
+      downloadUrl: item["@microsoft.graph.downloadUrl"] || "",
+      thumbUrl: link
+    };
+  });
+}
+
+/** Download pre-signed preview links on the server, in parallel, with no Authorization header. Returns base64, never the link. */
+function graphFetchBytes_(urls) {
+  var requests = (urls || []).map(function (url) {
+    if (!/^https:\/\//i.test(String(url || ""))) throw new Error("fetch-bad-url");
+    return { url: url, muteHttpExceptions: true, followRedirects: true };
+  });
+  if (!requests.length) return [];
+  return UrlFetchApp.fetchAll(requests).map(function (response) {
+    var code = response.getResponseCode();
+    var bytes = code >= 200 && code < 300 ? response.getContent() : null;
+    if (!bytes || !bytes.length) return { ok: false, reason: "fetch-" + code };
+    var type = headerValue_(response.getAllHeaders(), "Content-Type") || "image/jpeg";
+    return { ok: true, contentBase64: Utilities.base64Encode(bytes), mimeType: /^image\//i.test(type) ? type.split(";")[0] : "image/jpeg" };
+  });
+}
+
 function headerValue_(headers, name) {
   var wanted = String(name).toLowerCase();
   var keys = Object.keys(headers || {});
