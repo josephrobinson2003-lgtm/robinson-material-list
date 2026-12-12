@@ -1,5 +1,5 @@
 import { unconfiguredBackend } from "./backend.js";
-import { clearDeviceConfig, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
+import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
 import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
@@ -616,21 +616,34 @@ function ptoStatusWord(row) {
   return "Pending on this phone";
 }
 
-async function callBackend(path, body) {
-  const remote = await postBackend(readDeviceConfig(localStorage), path, body);
-  if (remote.status === 401 || (remote.data && remote.data.error === "unauthenticated")) {
-    await rejectToken();
-    return Object.assign({ signedOut: true }, remote);
-  }
-  return remote;
+/** True only when a tiny request with the same token is refused too. One odd answer never signs a phone out. */
+async function serverRejectsToken() {
+  try {
+    const probe = await postBackend(readDeviceConfig(localStorage), "/api/jobs", {});
+    return !!(probe && probe.data && probe.data.error === "unauthenticated");
+  } catch { return false; }
 }
 
-async function rejectToken() {
+async function callBackend(path, body) {
+  const remote = await postBackend(readDeviceConfig(localStorage), path, body);
+  // Only the server's own "unauthenticated" answer counts. A bare HTTP 401 (for example a Google error page) does not.
+  const refused = !!(remote && remote.data && remote.data.error === "unauthenticated");
+  if (!refused) return remote;
+  if (!(await serverRejectsToken())) {
+    reportError("auth", new Error(path + " answered unauthenticated, but a small check with the same token was accepted"));
+    return Object.assign({}, remote, { ok: false, falseUnauthenticated: true });
+  }
+  await rejectToken(path);
+  return Object.assign({ signedOut: true }, remote);
+}
+
+async function rejectToken(path) {
   try { jobCache().dropUser(); } catch { /* nothing saved */ }
-  clearDeviceConfig(localStorage);
+  try { localStorage.setItem("re_last_signout", JSON.stringify({ at: new Date().toISOString(), path: String(path || "") })); } catch { /* diagnostics only */ }
+  clearDeviceToken(localStorage);
   state = forgetEmployeeSession(state);
   serverHealthy = false;
-  signedOutMessage = "Signed out. This token is no longer accepted. Ask Joe for a new one.";
+  signedOutMessage = "Signed out. The server no longer accepts this phone's token. Open Timecards, tap Server, and paste a new token.";
   timeMessage = signedOutMessage;
   ptoMessage = signedOutMessage;
   await persist();
@@ -1293,6 +1306,7 @@ function photoTransport() {
         return { acknowledged: false, error: "could not reach the server (" + String((err && err.message) || "no connection").slice(0, 60) + ")" };
       }
       if (remote && remote.signedOut) return { acknowledged: false, error: "this phone was signed out" };
+      if (remote && remote.falseUnauthenticated) return { acknowledged: false, error: "the server refused this upload, but this phone's token still works. Tap Retry" };
       if (remote && remote.ok) return remote.data;
       return { acknowledged: false, error: describeRemote(remote, "photo uploads") };
     }
@@ -1974,7 +1988,7 @@ function photoReasonText(reason) {
     "job-not-confirmed": "the job was not confirmed",
     "stage-required": "pick a stage first",
     "empty-file": "the file was empty",
-    "not-connected": "this phone is not signed in to the server. Ask Joe for a new token",
+    "not-connected": "this phone has no saved token (it was signed out). Open Timecards, tap Server and paste the token",
     "bytes-missing": "the photo is no longer stored on this phone",
     "outside-job-photos": "the folder is not allowed",
     "send-failed": "the server did not answer",
@@ -2090,6 +2104,10 @@ async function retryJobPhotos() {
   const waitingPhotos = (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded");
   if (!waitingPhotos.length) { setJobPhotoStatus("No photos are waiting. Tap Choose photos to add some; they upload as soon as you tap Done.", "warn"); return; }
   if (jobPhotoBusy) { setJobPhotoStatus("Still uploading the last photos.", "warn"); return; }
+  if (!readDeviceConfig(localStorage).configured) {
+    setJobPhotoStatus("Nothing was sent: this phone is signed out of the server. The " + waitingPhotos.length + " photo" + (waitingPhotos.length === 1 ? " is" : "s are") + " safe on this phone. Open Timecards, tap Server, paste the token and Save, then come back and tap Retry.", "warn");
+    return;
+  }
   jobPhotoBusy = true;
   let outcome = { results: [], sent: 0, halted: "" };
   try {

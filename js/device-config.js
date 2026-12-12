@@ -10,7 +10,7 @@ export function readDeviceConfig(storage) {
   const url = storage.getItem(URL_KEY) || "";
   const token = storage.getItem(TOKEN_KEY) || "";
   const check = url ? validateEndpoint(url) : { ok: false };
-  if (!check.ok || !token) return { configured: false, hasToken: !!token, url: "" };
+  if (!check.ok || !token) return { configured: false, hasToken: !!token, url: check.ok ? check.url : "" };
   return { configured: true, hasToken: true, url: check.url, token };
 }
 
@@ -26,6 +26,11 @@ export function saveDeviceConfig(storage, input) {
 
 export function clearDeviceConfig(storage) {
   storage.removeItem(URL_KEY);
+  storage.removeItem(TOKEN_KEY);
+}
+
+/** Forget only the token. The server address stays, so a new token is the only thing to paste. */
+export function clearDeviceToken(storage) {
   storage.removeItem(TOKEN_KEY);
 }
 
