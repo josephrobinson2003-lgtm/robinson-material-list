@@ -741,11 +741,11 @@ test("proposal files match only the address in the file name and accounting stay
     { name: "Notes 123 Main Street.pdf", id: "f5" }
   ];
   const matched = logic.matchProposalsToJobs(files, jobs);
-  assert.equal(matched.byJob.job_main.length, 1);
+  assert.equal(matched.byJob.job_main.length, 2);
   assert.equal(matched.byJob.job_main[0].name, "Proposal 123 Main St.pdf");
   assert.equal(matched.byJob.job_main[0].webUrl, "https://onedrive.example/123");
+  assert.equal(matched.byJob.job_main.some((file) => file.name === "Notes 123 Main Street.pdf"), true);
   assert.equal(matched.unmatched.includes("1042.pdf"), true);
-  assert.equal(matched.unmatched.includes("Notes 123 Main Street.pdf"), true);
   assert.equal(matched.ambiguous.includes("123 Main St and 45 Oak Ave.pdf"), true);
   assert.equal(matched.byJob.job_oak, undefined);
   assert.equal(matched.byJob.job_long.length, 1);
@@ -760,7 +760,8 @@ test("proposal files match only the address in the file name and accounting stay
   const res = logic.handleRequest({
     method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_main" }
   }, deps);
-  assert.equal(res.files.length, 1);
+  assert.equal(res.files.length, 2);
+  assert.equal(res.reason, "");
   assert.equal(JSON.stringify(res).includes("1042.pdf"), false);
   assert.equal(JSON.stringify(res).includes("45 Oak Ave.pdf"), false);
   assert.equal(logged.length, 1);
@@ -976,4 +977,69 @@ test("scope falls back to the owner's scope files by JR number, then by street a
   assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes").ok, true);
   assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Invoices").ok, false);
   assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes/../Invoices").ok, false);
+});
+
+test("proposals match the street on real file names, T&M is filed, and only an owner can file a job", () => {
+  const jobs = [
+    { jobId: "job_brook", address: "125 Brookfield Blvd, Wentzville, MO 63385", client: "BluSky Restoration", status: "active" },
+    { jobId: "job_scenic", address: "1222 Scenic Dr, Herculaneum, MO 63048", client: "", status: "active" },
+    { jobId: "job_albers", address: "714 Albers Ln, Bethalto, IL 62010", client: "BluSky Restoration", status: "active" }
+  ];
+  const matched = logic.matchProposalsToJobs([
+    { name: "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", webUrl: "https://onedrive.example/brook", id: "b" },
+    { name: "Proposal - Eason Scenic Dr.pdf", id: "s" },
+    { name: "Proposal - Albers JR12326.pdf", id: "a" },
+    { name: "Proposal_TEMPLATE.pdf", id: "t" },
+    { name: "Generator Options.pdf", id: "g" }
+  ], jobs);
+  assert.equal(matched.byJob.job_brook[0].name, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf");
+  assert.equal(matched.byJob.job_scenic[0].name, "Proposal - Eason Scenic Dr.pdf");
+  assert.equal(matched.byJob.job_albers[0].name, "Proposal - Albers JR12326.pdf");
+  assert.equal(matched.unmatched.includes("Proposal_TEMPLATE.pdf"), true);
+  assert.equal(matched.unmatched.includes("Generator Options.pdf"), true);
+  const two = logic.matchProposalFile("Proposal - Scenic Dr.pdf", jobs.concat([
+    { jobId: "job_scenic2", address: "9 Scenic Dr, O'Fallon, MO 63366", status: "active" }
+  ]));
+  assert.equal(two.ambiguous, true);
+
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const ownerDir = logic.assignEmployeeRole(ada.directory, "Ada", "owner").directory;
+  const deps = memoryDeps({ employees: ownerDir, graph: true });
+  deps.listJobs = () => deps.data.jobs;
+  deps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  deps.data.jobs = jobs.map((job) => Object.assign({}, job));
+  deps.listProposalFiles = () => ({ ok: true, files: [] });
+  const none = logic.handleRequest({ method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(none.files.length, 0);
+  assert.equal(none.reason, "none");
+  const saved = [];
+  deps.saveJobText = (path, text) => { saved.push({ path, text }); return { ok: true }; };
+  const tm = logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "TM1", jobId: "job_brook", address: "125 Brookfield Blvd, Wentzville, MO 63385", listKind: "tm", items: [{ name: "Panel", qty: 1, unit: "ea" }], labor100: 4 }
+  }, deps);
+  assert.equal(tm.status, 202);
+  assert.equal(tm.tmSaved, true);
+  assert.equal(saved[0].path, "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville/T&M/undated-TM1.txt");
+  assert.equal(saved[0].text.includes("Panel"), true);
+  assert.equal(saved[0].text.includes("labor"), false);
+  const crew = logic.addEmployeeRecord([], "Bea", "bea-token-12345678");
+  const crewDeps = memoryDeps({ employees: crew.directory });
+  crewDeps.listJobs = () => deps.data.jobs;
+  crewDeps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/file", token: "bea-token-12345678", body: { jobId: "job_brook" } }, crewDeps).status, 403);
+  const moves = [];
+  deps.moveJobFolder = (from, to) => { moves.push({ from, to }); return { ok: true }; };
+  const filed = logic.handleRequest({ method: "POST", path: "/api/jobs/file", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(filed.ok, true);
+  assert.equal(filed.folderMoved, true);
+  assert.equal(moves[0].to, "Desktop/Robinson Electrical/Jobs/BluSky/Completed/125 Brookfield Blvd, Wentzville");
+  assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "filed");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(listed.jobs.find((job) => job.jobId === "job_brook").status, "filed");
+  const back = logic.handleRequest({ method: "POST", path: "/api/jobs/unfile", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(back.ok, true);
+  assert.equal(moves[1].to, "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville");
+  assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "active");
+  assert.equal(logic.jobPhotoPath({ client: "BluSky Restoration", jobAddress: "714 Albers Ln, Bethalto, IL 62010", stageLabel: "Pre", fileName: "a.jpg" }).path.endsWith("/Photos/Pre/a.jpg"), true);
 });

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { materialPayload } from "../js/device-config.js";
 import { jobIdForLabel } from "../js/ids.js";
-import { emptyJobBook, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure } from "../js/jobs.js";
+import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure } from "../js/jobs.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
@@ -26,6 +26,9 @@ test("the materials form picks a shared job and can mark a list as trim", () => 
   assert.equal(payload.listKind, "trim");
   assert.equal(payload.address, "123 Main St");
   assert.equal(materialPayload({ id: "L1", address: "1 Oak" }).listKind, "materials");
+  assert.equal(materialPayload({ id: "L2", listKind: "tm", address: "1 Oak" }).listKind, "tm");
+  assert.match(html, /T&amp;M \(to bill\)/);
+  assert.match(html, />Jobs</);
 });
 
 test("server jobs replace the same id and the materials picker uses that list", () => {
@@ -56,6 +59,24 @@ test("server jobs replace the same id and the materials picker uses that list", 
   assert.equal(jobsForMaterials(typed).length, 2);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", latitude: 38 }).latitude, undefined);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "archived" }).status, "archived");
+  assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "filed" }).status, "filed");
+});
+
+test("jobs group by contractor folder and filed jobs stay out of the materials picker", () => {
+  const rows = [];
+  for (let i = 0; i < 12; i++) {
+    rows.push({ jobId: "job_" + i, jobLabel: i + " Oak St", client: "BluSky Restoration", status: "active", source: "server" });
+  }
+  rows.push({ jobId: "job_home", jobLabel: "9 Pine St", client: "", status: "active", source: "server" });
+  rows.push({ jobId: "job_done", jobLabel: "3 Elm St", client: "BluSky Restoration", status: "filed", source: "server" });
+  const groups = groupJobsByContractor(rows);
+  const blu = groups.find((group) => group.folder === "BluSky");
+  assert.equal(blu.active.length, 12);
+  assert.equal(blu.filed.length, 1);
+  assert.equal(groups.find((group) => group.folder === "Homeowners").active.length, 1);
+  const book = { jobs: rows };
+  assert.equal(jobsForMaterials(book).some((job) => job.jobId === "job_done"), false);
+  assert.equal(jobsForMaterials(book).length, 13);
 });
 
 test("a failed or unreadable server answer is named, not shown as an empty job", () => {

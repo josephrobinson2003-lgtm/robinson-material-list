@@ -4,6 +4,7 @@
  * It is not a spreadsheet key and it has no price. */
 
 import { jobIdForLabel, normalizeJobLabel } from "./ids.js";
+import { contractorFolderForClient } from "./photo-paths.js";
 
 export const JOBS_KEY = "re_shared_jobs_v1";
 
@@ -24,7 +25,8 @@ export function rememberJob(book, label, at = new Date().toISOString()) {
 }
 
 export function publicJob(job) {
-  const status = job && job.status === "archived" ? "archived" : "active";
+  const raw = job && job.status;
+  const status = raw === "archived" ? "archived" : (raw === "filed" ? "filed" : "active");
   return {
     jobId: job.jobId,
     jobLabel: job.jobLabel || job.address || "",
@@ -58,10 +60,32 @@ export function mergeServerJobs(book, serverJobs) {
  * serverIds is that list (an empty array means the server has no jobs).
  * Omit it before the first successful read and the phone list is used. */
 export function jobsForMaterials(book, serverIds) {
-  const jobs = ((book && book.jobs) || []).filter((job) => job && job.jobId && job.jobLabel && job.status !== "archived");
+  const jobs = ((book && book.jobs) || []).filter((job) => job && job.jobId && job.jobLabel && job.status !== "archived" && job.status !== "filed");
   if (Array.isArray(serverIds)) return jobs.filter((job) => serverIds.indexOf(job.jobId) !== -1);
   const server = jobs.filter((job) => job.source === "server");
   return server.length ? server : jobs;
+}
+
+/** Active jobs stay under their contractor. Filed jobs stay in that contractor's Filed list. */
+export function groupJobsByContractor(jobs) {
+  const groups = [];
+  const index = {};
+  (jobs || []).forEach((job) => {
+    if (!job || !job.jobId || !job.jobLabel || job.status === "archived") return;
+    const mapped = contractorFolderForClient(job.client);
+    const folder = mapped.ok ? mapped.folder : (String(job.client || "").trim() || "Unmatched");
+    if (!index[folder]) {
+      index[folder] = { folder, unmatched: !mapped.ok, active: [], filed: [] };
+      groups.push(index[folder]);
+    }
+    (job.status === "filed" ? index[folder].filed : index[folder].active).push(job);
+  });
+  groups.sort((a, b) => a.folder.localeCompare(b.folder));
+  groups.forEach((group) => {
+    group.active.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
+    group.filed.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
+  });
+  return groups;
 }
 
 export function loadJobBook(storage = globalThis.localStorage) {

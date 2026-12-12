@@ -37,6 +37,7 @@ export const CLIENT_FOLDER_ALIASES = {
 export const KNOWN_CONTRACTORS = CONTRACTOR_FOLDERS;
 
 export const STAGES = [
+  { id: "pre", label: "Pre" },
   { id: "rough-in", label: "Rough-In" },
   { id: "trim", label: "Trim" },
   { id: "finished", label: "Finished" }
@@ -130,14 +131,16 @@ export function photoFileName({ jobLabel, stageLabel, dateStamp, uniqueId }) {
   return address + " - " + stage + " - " + date + " - " + id + ".jpg";
 }
 
-export function jobPhotoPath({ contractor, client, jobAddress, stageLabel, fileName, existingFolders }) {
+export function jobPhotoPath({ contractor, client, jobAddress, stageLabel, fileName, existingFolders, filed }) {
   const mapped = contractorFolderForClient(client != null ? client : contractor);
   if (!mapped.ok) return mapped;
   const place = resolveJobFolder(jobAddress, existingFolders);
   if (!place.ok) return place;
   const stage = stageById(stageLabel);
   if (!stage) return { ok: false, reason: "bad-stage" };
-  const segments = TREE_PARTS.concat([mapped.folder, place.value, PHOTOS_DIR, stage.label]);
+  const segments = TREE_PARTS.concat([mapped.folder]);
+  if (filed) segments.push("Completed");
+  segments.push(place.value, PHOTOS_DIR, stage.label);
   if (fileName != null && fileName !== "") {
     const file = cleanSegment(fileName);
     if (!file.ok) return file;
@@ -176,19 +179,30 @@ function legacyFilePath(parts) {
   return !!stageById(parts[3]);
 }
 
+function cabinetOf(parts) {
+  if (parts.length < TREE_PARTS.length) return null;
+  for (let i = 0; i < TREE_PARTS.length; i++) if (parts[i] !== TREE_PARTS[i]) return null;
+  let n = TREE_PARTS.length;
+  if (n >= parts.length) return { root: true };
+  if (!knownContractor(parts[n])) return null;
+  const contractor = parts[n];
+  n += 1;
+  let completed = false;
+  if (parts[n] === "Completed") { completed = true; n += 1; }
+  if (n >= parts.length) return { contractor, completed, job: "" };
+  const job = parts[n];
+  if (!cleanSegment(job).ok || job === "Photos" || job === "T&M" || job === "Completed") return null;
+  return { contractor, completed, job, tail: parts.slice(n + 1) };
+}
+
 function newFilePath(parts, withFile) {
-  if (parts.length < TREE_PARTS.length + 4) return false;
-  for (let i = 0; i < TREE_PARTS.length; i++) {
-    if (parts[i] !== TREE_PARTS[i]) return false;
-  }
-  const contractor = parts[TREE_PARTS.length];
-  const job = parts[TREE_PARTS.length + 1];
-  const photos = parts[TREE_PARTS.length + 2];
-  const stage = parts[TREE_PARTS.length + 3];
-  if (!knownContractor(contractor) || !cleanSegment(job).ok || photos !== PHOTOS_DIR || !stageById(stage)) return false;
-  if (parts.length === TREE_PARTS.length + 4) return !withFile;
-  if (parts.length !== TREE_PARTS.length + 5) return false;
-  const file = cleanSegment(parts[parts.length - 1]);
+  const cab = cabinetOf(parts);
+  if (!cab || !cab.job) return false;
+  const tail = cab.tail || [];
+  if (tail[0] !== PHOTOS_DIR || !stageById(tail[1])) return false;
+  if (tail.length === 2) return !withFile;
+  if (tail.length !== 3) return false;
+  const file = cleanSegment(tail[2]);
   return file.ok && file.value.toLowerCase().endsWith(".jpg");
 }
 
@@ -224,15 +238,16 @@ export function assertPhotoListPath(path) {
   for (let i = 0; i < parts.length && i < TREE_PARTS.length; i++) {
     if (parts[i] !== TREE_PARTS[i]) return { ok: false, reason: "outside-job-photos" };
   }
-  if (parts.length < TREE_PARTS.length || parts.length > TREE_PARTS.length + 4) return { ok: false, reason: "outside-job-photos" };
   if (parts.length === TREE_PARTS.length) return { ok: true, path: decoded.path };
-  if (!knownContractor(parts[TREE_PARTS.length])) return { ok: false, reason: "unmatched-contractor" };
-  if (parts.length === TREE_PARTS.length + 1) return { ok: true, path: decoded.path };
-  if (!cleanSegment(parts[TREE_PARTS.length + 1]).ok) return { ok: false, reason: "outside-job-photos" };
-  if (parts.length === TREE_PARTS.length + 2) return { ok: true, path: decoded.path };
-  if (parts[TREE_PARTS.length + 2] !== PHOTOS_DIR) return { ok: false, reason: "outside-job-photos" };
-  if (parts.length === TREE_PARTS.length + 4 && !stageById(parts[TREE_PARTS.length + 3])) return { ok: false, reason: "bad-stage" };
-  return { ok: true, path: decoded.path };
+  const cab = cabinetOf(parts);
+  if (!cab || cab.root) return { ok: false, reason: "outside-job-photos" };
+  const tail = cab.tail || [];
+  if (!cab.job) return tail.length ? { ok: false, reason: "outside-job-photos" } : { ok: true, path: decoded.path };
+  if (!tail.length) return { ok: true, path: decoded.path };
+  if (tail[0] === "T&M" && tail.length === 1) return { ok: true, path: decoded.path };
+  if (tail[0] === PHOTOS_DIR && tail.length === 1) return { ok: true, path: decoded.path };
+  if (tail[0] === PHOTOS_DIR && tail.length === 2 && stageById(tail[1])) return { ok: true, path: decoded.path };
+  return { ok: false, reason: "outside-job-photos" };
 }
 
 export function legacyStagePaths({ contractor, jobAddress, stageLabel }) {
