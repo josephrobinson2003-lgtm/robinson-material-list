@@ -165,6 +165,23 @@ function liveDeps() {
       if (unmatched.length) Logger.log("Unmatched proposals: " + unmatched.join(" | "));
       if (ambiguous.length) Logger.log("Ambiguous proposals: " + ambiguous.join(" | "));
     },
+    listContractorFolders: function () {
+      if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", names: [] };
+      var cache = null;
+      try {
+        cache = CacheService.getScriptCache();
+        var hit = cache.get("job-contractor-folders-v1");
+        if (hit) return { ok: true, names: JSON.parse(hit) };
+      } catch (err) { cache = null; }
+      var names = [];
+      graphChildren_(JOB_TREE_ROOT).forEach(function (item) {
+        if (item && item.folder && item.name && cleanSegment(item.name).ok) names.push(item.name);
+      });
+      if (cache) {
+        try { cache.put("job-contractor-folders-v1", JSON.stringify(names), 300); } catch (err2) { /* read again next time */ }
+      }
+      return { ok: true, names: names };
+    },
     listScopeFiles: function () {
       if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
       return graphReadScopes_();

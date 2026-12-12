@@ -389,27 +389,57 @@ function folderMatchKey(value) {
   return String(value || "").toLowerCase().replace(/\./g, "").replace(/\bsaint\b/g, "st").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
-function contractorFolderForClient(client) {
+function listedFolder_(existingNames, key) {
+  if (!existingNames) return "";
+  for (var i = 0; i < existingNames.length; i++) {
+    if (String(existingNames[i] || "").toLowerCase() === key) return existingNames[i];
+  }
+  return "";
+}
+
+/** Blank client and "homeowner" use Homeowners. "BluSky Restoration" uses BluSky.
+ *  Any other client must already be a folder under Jobs. A missing list falls back
+ *  to the built-in names and does not invent a contractor folder. */
+function contractorFolderForClient(client, existingNames) {
   var text = String(client || "").replace(/\s+/g, " ").trim();
-  if (!text) return { ok: true, folder: HOMEOWNERS_FOLDER, source: "no-contractor" };
+  var listed = Object.prototype.toString.call(existingNames) === "[object Array]";
+  function allow(folder, source) {
+    if (!listed) return { ok: true, folder: folder, source: source };
+    var actual = listedFolder_(existingNames, folder.toLowerCase());
+    if (!actual) return { ok: false, reason: "unmatched-contractor", client: text || folder };
+    return { ok: true, folder: actual, source: source };
+  }
+  if (!text) return allow(HOMEOWNERS_FOLDER, "no-contractor");
   if (text.indexOf("..") !== -1 || text.indexOf("/") !== -1 || text.indexOf("\\") !== -1 || text.indexOf("\0") !== -1) {
     return { ok: false, reason: "path-traversal" };
   }
   if (BLOCKED_SEGMENT.test(text)) return { ok: false, reason: "accounting-blocked" };
   var key = text.toLowerCase();
-  if (key === "homeowner" || key === "home owner") return { ok: true, folder: HOMEOWNERS_FOLDER, source: "homeowner" };
-  if (CLIENT_FOLDER_ALIASES[key]) return { ok: true, folder: CLIENT_FOLDER_ALIASES[key], source: "alias" };
+  if (key === "homeowner" || key === "home owner") return allow(HOMEOWNERS_FOLDER, "homeowner");
+  if (CLIENT_FOLDER_ALIASES[key]) return allow(CLIENT_FOLDER_ALIASES[key], "alias");
+  if (listed) {
+    var found = listedFolder_(existingNames, key);
+    if (found) return { ok: true, folder: found, source: "listed" };
+    return { ok: false, reason: "unmatched-contractor", client: text };
+  }
   for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
     if (CONTRACTOR_FOLDERS[i].toLowerCase() === key) return { ok: true, folder: CONTRACTOR_FOLDERS[i], source: "exact" };
   }
   return { ok: false, reason: "unmatched-contractor", client: text };
 }
 
+function contractorFolderNames(deps) {
+  if (!deps || !deps.listContractorFolders) return null;
+  try {
+    var listed = deps.listContractorFolders();
+    if (!listed || listed.ok === false) return null;
+    return listed.names || [];
+  } catch (err) { return null; }
+}
+
 function knownContractorFolder(name) {
-  for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
-    if (CONTRACTOR_FOLDERS[i] === name) return true;
-  }
-  return false;
+  var cleaned = cleanSegment(name);
+  return !!(cleaned.ok && cleaned.value === name && name !== "Completed" && name !== "Photos" && name !== "T&M");
 }
 
 function jobFolderName(address) {
@@ -551,7 +581,7 @@ function jobPhotoFileName(jobLabel, stageLabel, dateStamp, uniqueId) {
 
 function jobPhotoPath(input) {
   input = input || {};
-  var mapped = contractorFolderForClient(input.client != null ? input.client : input.contractor);
+  var mapped = contractorFolderForClient(input.client != null ? input.client : input.contractor, input.existingNames);
   if (!mapped.ok) return mapped;
   var place = resolveJobFolder(input.jobAddress, input.existingFolders);
   if (!place.ok) return place;
@@ -1434,8 +1464,8 @@ function matchProposalsToJobs(files, jobs) {
   return { byJob: byJob, unmatched: unmatched, ambiguous: ambiguous };
 }
 
-function jobCabinetPaths(job) {
-  var mapped = contractorFolderForClient(job && job.client);
+function jobCabinetPaths(job, existingNames) {
+  var mapped = contractorFolderForClient(job && job.client, existingNames);
   if (!mapped.ok) return { ok: false, reason: mapped.reason || "unmatched-contractor" };
   var place = jobFolderName(job && (job.address || job.jobLabel));
   if (!place.ok) return place;
@@ -1444,8 +1474,8 @@ function jobCabinetPaths(job) {
   return { ok: true, active: active, filed: filed, folder: mapped.folder, jobFolder: place.value };
 }
 
-function tmSavePath(job, material) {
-  var cabinet = jobCabinetPaths(job);
+function tmSavePath(job, material, existingNames) {
+  var cabinet = jobCabinetPaths(job, existingNames);
   if (!cabinet.ok) return cabinet;
   var base = job && job.status === "filed" ? cabinet.filed : cabinet.active;
   var stamp = String((material && material.date) || "undated").replace(/[^0-9-]/g, "") || "undated";
@@ -1596,7 +1626,7 @@ function handleRequest(req, deps) {
       var tmJob = null;
       for (var t = 0; t < tmJobs.length; t++) if (tmJobs[t] && tmJobs[t].jobId === material.jobId) tmJob = tmJobs[t];
       if (!tmJob) tmJob = { address: material.address, client: "", status: "active" };
-      var tmPath = tmSavePath(tmJob, material);
+      var tmPath = tmSavePath(tmJob, material, contractorFolderNames(deps));
       if (tmPath.ok) {
         try { deps.saveJobText(tmPath.path, tmBody_(material)); tmSaved = true; }
         catch (err) { tmSaved = false; }
@@ -1782,7 +1812,7 @@ function handleJobsRoute(req, deps, employee, path) {
       var fileRow = null;
       for (var f = 0; f < jobs.length; f++) if (jobs[f] && jobs[f].jobId === fileId) fileRow = jobs[f];
       if (!fileRow || fileRow.status === "archived") return { status: 400, error: "unknown-job" };
-      var plan = jobCabinetPaths(fileRow);
+      var plan = jobCabinetPaths(fileRow, contractorFolderNames(deps));
       if (!plan.ok) return { status: 400, error: plan.reason };
       var from = filing ? plan.active : plan.filed;
       var to = filing ? plan.filed : plan.active;
@@ -1826,7 +1856,7 @@ function handleJobsRoute(req, deps, employee, path) {
     var jobRow = null;
     for (var p = 0; p < jobs.length; p++) if (jobs[p] && jobs[p].jobId === proposalJob) jobRow = jobs[p];
     if (jobRow && deps.listJobFolderFiles) {
-      var cabinet = jobCabinetPaths(jobRow);
+      var cabinet = jobCabinetPaths(jobRow, contractorFolderNames(deps));
       if (cabinet.ok) {
         try {
           var folderListed = deps.listJobFolderFiles([cabinet.active, cabinet.filed, cabinet.active + "/T&M", cabinet.filed + "/T&M"]);
@@ -1978,6 +2008,7 @@ function photoJobFromRequest(req, deps, urlContractor, urlJob) {
 }
 
 function handlePhotoRoute(req, deps, employee, path) {
+  var folderNames = contractorFolderNames(deps);
   if (!deps.graphConfigured || !deps.graphConfigured()) return { status: 503, error: "not-connected", contractors: [], jobs: [], photos: [] };
   if ((req.method === "GET" || req.method === "POST") && path === "/api/job-photos/contractors") {
     var legacyContractors = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT);
@@ -1989,7 +2020,7 @@ function handlePhotoRoute(req, deps, employee, path) {
   if ((req.method === "GET" || req.method === "POST") && jobs) {
     var contractor = decodeURIComponent(jobs[1]);
     if (!cleanSegment(contractor).ok) return { status: 403, error: cleanSegment(contractor).reason };
-    var mapped = contractorFolderForClient(contractor);
+    var mapped = contractorFolderForClient(contractor, folderNames);
     var lists = [];
     if (mapped.ok) {
       var treeJobs = graphListChecked(deps, JOB_TREE_ROOT + "/" + mapped.folder);
@@ -2011,13 +2042,13 @@ function handlePhotoRoute(req, deps, employee, path) {
     var urlContractor = decodeURIComponent(photos[1]);
     var urlJob = decodeURIComponent(photos[2]);
     var target = photoJobFromRequest(req, deps, urlContractor, urlJob);
-    var mappedFolder = contractorFolderForClient(target.client);
+    var mappedFolder = contractorFolderForClient(target.client, folderNames);
     var readPaths = [];
     if (mappedFolder.ok) {
       var filed = !!(target.row && target.row.status === "filed");
       var existing = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + mappedFolder.folder + (filed ? "/Completed" : "")));
-      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing, filed: filed });
-      var other = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, filed: !filed });
+      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing, existingNames: folderNames, filed: filed });
+      var other = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingNames: folderNames, filed: !filed });
       if (placed.ok) readPaths.push(placed.path);
       if (other.ok) readPaths.push(other.path);
     }
@@ -2053,7 +2084,7 @@ function handlePhotoRoute(req, deps, employee, path) {
     if (!cleanSegment(uploadContractor).ok) return { status: 403, error: cleanSegment(uploadContractor).reason };
     if (!cleanSegment(uploadJob).ok) return { status: 403, error: cleanSegment(uploadJob).reason };
     var chosen = photoJobFromRequest(req, deps, uploadContractor, uploadJob);
-    var folderMatch = contractorFolderForClient(chosen.client);
+    var folderMatch = contractorFolderForClient(chosen.client, folderNames);
     if (!folderMatch.ok) return { status: folderMatch.reason === "unmatched-contractor" ? 400 : 403, error: folderMatch.reason, client: folderMatch.client };
     if (!req.body || !req.body.contentBase64) return { status: 400, error: "empty-file" };
     var uploadFiled = !!(chosen.row && chosen.row.status === "filed");
@@ -2063,6 +2094,7 @@ function handlePhotoRoute(req, deps, employee, path) {
       jobAddress: chosen.address,
       stageLabel: stageLabel,
       existingFolders: existingFolders,
+      existingNames: folderNames,
       filed: uploadFiled
     });
     if (!resolved.ok) return { status: resolved.reason === "unmatched-contractor" ? 400 : 403, error: resolved.reason };
@@ -2073,6 +2105,7 @@ function handlePhotoRoute(req, deps, employee, path) {
       stageLabel: stageLabel,
       fileName: fileName,
       existingFolders: existingFolders,
+      existingNames: folderNames,
       filed: uploadFiled,
       existingFolders: existingFolders
     });

@@ -68,7 +68,9 @@ export function folderMatchKey(value) {
     .trim();
 }
 
-/** Blank client goes to Homeowners. Anything else must be a known folder or the BluSky alias. */
+/** Blank client goes to Homeowners. BluSky Restoration goes to BluSky.
+ *  Any other clean client name is sent to the server, which accepts it only
+ *  when that folder already exists under Jobs. */
 export function contractorFolderForClient(client) {
   const text = String(client || "").replace(/\s+/g, " ").trim();
   if (!text) return { ok: true, folder: HOMEOWNERS_FOLDER, source: "no-contractor" };
@@ -81,7 +83,7 @@ export function contractorFolderForClient(client) {
   if (CLIENT_FOLDER_ALIASES[key]) return { ok: true, folder: CLIENT_FOLDER_ALIASES[key], source: "alias" };
   const exact = CONTRACTOR_FOLDERS.find((name) => name.toLowerCase() === key);
   if (exact) return { ok: true, folder: exact, source: "exact" };
-  return { ok: false, reason: "unmatched-contractor", client: text };
+  return { ok: true, folder: text, source: "client" };
 }
 
 /** OneDrive job folders are "Street, City". Illinois keeps a trailing " IL". State and ZIP are dropped. */
@@ -167,7 +169,8 @@ function decodePath(path) {
 }
 
 function knownContractor(name) {
-  return CONTRACTOR_FOLDERS.indexOf(name) !== -1;
+  const cleaned = cleanSegment(name);
+  return !!(cleaned.ok && cleaned.value === name && name !== "Completed" && name !== "Photos" && name !== "T&M");
 }
 
 function legacyFilePath(parts) {

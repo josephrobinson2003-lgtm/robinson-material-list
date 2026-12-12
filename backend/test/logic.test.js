@@ -841,7 +841,7 @@ test("photo paths follow the Jobs folder tree and the migration does not guess",
   assert.equal(logic.assertInsideJobPhotos("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
   assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs").ok, true);
   assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Accounting").ok, false);
-  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs/Not A Contractor").ok, false);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs/Not A Contractor").ok, true);
 
   const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
   const jobs = [{
@@ -1042,4 +1042,36 @@ test("proposals match the street on real file names, T&M is filed, and only an o
   assert.equal(moves[1].to, "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville");
   assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "active");
   assert.equal(logic.jobPhotoPath({ client: "BluSky Restoration", jobAddress: "714 Albers Ln, Bethalto, IL 62010", stageLabel: "Pre", fileName: "a.jpg" }).path.endsWith("/Photos/Pre/a.jpg"), true);
+});
+
+test("a client maps to a contractor folder only when that folder already exists", () => {
+  const names = ["BluSky", "Homeowners", "Mike Brigante", "Kyle Winters", "MAI Flips"];
+  assert.equal(logic.contractorFolderForClient("Mike Brigante", names).folder, "Mike Brigante");
+  assert.equal(logic.contractorFolderForClient("mai flips", names).folder, "MAI Flips");
+  assert.equal(logic.contractorFolderForClient("Kyle Winters", names).folder, "Kyle Winters");
+  assert.equal(logic.contractorFolderForClient("BluSky Restoration", names).folder, "BluSky");
+  assert.equal(logic.contractorFolderForClient("", names).folder, "Homeowners");
+  assert.equal(logic.contractorFolderForClient("Nope Restoration", names).ok, false);
+  assert.equal(logic.contractorFolderForClient("Mike Brigante").ok, false);
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory, graph: true });
+  deps.listJobs = () => [{ jobId: "job_mike", address: "10 Pine St, Ballwin, MO 63011", client: "Mike Brigante", status: "active" }];
+  deps.listContractorFolders = () => ({ ok: true, names: names });
+  const saved = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Mike%20Brigante/jobs/10%20Pine%20St/stages/rough-in",
+    token: "ada-token-12345678",
+    body: { jobId: "job_mike", dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(saved.status, 202);
+  assert.ok(saved.path.includes("/Jobs/Mike Brigante/10 Pine St, Ballwin/Photos/Rough-In/"));
+  const refused = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Nope/jobs/1%20Oak/stages/pre",
+    token: "ada-token-12345678",
+    body: { dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(refused.status, 400);
+  assert.equal(refused.error, "unmatched-contractor");
+  assert.equal(deps.data.graphCalls.some((call) => String(call).indexOf("/Nope/") !== -1), false);
 });

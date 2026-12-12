@@ -287,7 +287,8 @@ test("job photos use the Jobs contractor folder and keep the old Job Photos path
   assert.equal(contractorFolderForClient("").folder, "Homeowners");
   assert.equal(contractorFolderForClient("Horn Restoration").folder, "Horn Restoration");
   assert.equal(contractorFolderForClient("Collison Contracting").folder, "Collison Contracting");
-  assert.equal(contractorFolderForClient("Acme Roofing").ok, false);
+  assert.equal(contractorFolderForClient("Acme Roofing").folder, "Acme Roofing");
+  assert.equal(contractorFolderForClient("Acme Roofing").source, "client");
   assert.equal(jobFolderName("2933 Mockingbird Dr, St. Charles, MO 63301").value, "2933 Mockingbird Dr, St. Charles");
   assert.equal(jobFolderName("714 Albers Ln, Bethalto, IL 62010").value, "714 Albers Ln, Bethalto IL");
   assert.equal(jobFolderName("6 Crestwyck Ct, Lake St. Louis").value, "6 Crestwyck Ct, Lake St. Louis");
