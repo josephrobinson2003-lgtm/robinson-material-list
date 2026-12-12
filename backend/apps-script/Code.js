@@ -206,6 +206,8 @@ function liveDeps() {
     graphConfigured: function () { return microsoftConfigured_(); },
     graphList: function (path) { return graphChildren_(path); },
     graphGet: function (photoId, size) { return graphPhoto_(photoId, size); },
+    graphItemInfo: function (itemId) { return graphItemInfo_(itemId); },
+    graphItemContent: function (itemId) { return graphItemContent_(itemId); },
     graphUpload: function (path, contentBase64) { return graphPut_(path, contentBase64); },
     listScopes: function () { return readSheet_("Scopes", SCOPE_HEADERS); },
     saveScope: function (record) { saveScope_(record); },

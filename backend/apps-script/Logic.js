@@ -1192,6 +1192,68 @@ function scopeFromFiles(query, deps) {
   return { scope: { jobId: jobId, address: String((job && job.address) || ""), tasks: tasks }, reason: "scope-file" };
 }
 
+/** Largest file the phone may open. Apps Script answers are capped near 50 MB and base64 adds a third. */
+var JOB_FILE_MAX_BYTES = 10 * 1024 * 1024;
+
+var JOB_FILE_TYPES = {
+  pdf: "application/pdf",
+  txt: "text/plain",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+};
+
+/** Graph gives a parent path such as /drive/root:/Desktop/Robinson%20Electrical/Jobs/BluSky. Return it decoded, without the drive prefix. */
+function graphParentToPath(parentPath) {
+  var text = String(parentPath || "");
+  var marker = text.indexOf(":/");
+  var rest = marker === -1 ? text : text.slice(marker + 2);
+  try { rest = decodeURIComponent(rest); } catch (err) { return { ok: false, reason: "bad-path" }; }
+  rest = rest.replace(/\\/g, "/").replace(/^\/+/, "").replace(/\/+$/, "");
+  if (!rest || rest.indexOf("..") !== -1 || rest.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
+  return { ok: true, path: rest };
+}
+
+/** One level of subfolders under .Proposals is read by the proposal list, so a file there may be opened too. */
+function proposalParentOk_(rest) {
+  if (rest === PROPOSAL_FOLDERS[0] || rest === PROPOSAL_FOLDERS[1]) return true;
+  var root = PROPOSAL_FOLDERS[0] + "/";
+  if (rest.indexOf(root) !== 0) return false;
+  var name = rest.slice(root.length);
+  return !!name && name.indexOf("/") === -1 && cleanSegment(name).ok;
+}
+
+/** Decide, from Graph metadata alone, whether the phone may read this file.
+ * Allowed: a document in .Proposals (or one subfolder of it), a proposal or document in Jobs/<contractor>/<job> or its Completed twin,
+ * and a .txt in that job's T&M folder. Photos, Accounting, bids, invoices, payroll, and everything else are refused. */
+function assertJobFileItem(info) {
+  if (!info || info.ok === false) return { ok: false, reason: "file-not-found" };
+  if (!info.isFile) return { ok: false, reason: "not-a-file" };
+  var parent = graphParentToPath(info.parentPath);
+  if (!parent.ok) return { ok: false, reason: "outside-job-files" };
+  var name = cleanSegment(info.name);
+  if (!name.ok) return { ok: false, reason: "outside-job-files" };
+  var dot = name.value.lastIndexOf(".");
+  var ext = dot === -1 ? "" : name.value.slice(dot + 1).toLowerCase();
+  var mime = JOB_FILE_TYPES.hasOwnProperty(ext) ? JOB_FILE_TYPES[ext] : "";
+  if (!mime) return { ok: false, reason: "unsupported-file" };
+  var inProposals = proposalParentOk_(parent.path);
+  var inJob = false;
+  var inTm = false;
+  if (!inProposals) {
+    var decoded = decodePhotoPath(parent.path);
+    if (!decoded.ok) return { ok: false, reason: "outside-job-files" };
+    var cab = splitCabinet(decoded.parts);
+    var tail = (cab && cab.tail) || [];
+    if (cab && cab.job && !tail.length) inJob = true;
+    else if (cab && cab.job && tail.length === 1 && tail[0] === "T&M") inTm = true;
+  }
+  if (!inProposals && !inJob && !inTm) return { ok: false, reason: "outside-job-files" };
+  if (inTm && ext !== "txt") return { ok: false, reason: "unsupported-file" };
+  var size = Number(info.size);
+  if (isFinite(size) && size > JOB_FILE_MAX_BYTES) return { ok: false, reason: "file-too-large" };
+  return { ok: true, name: name.value, mimeType: mime, size: isFinite(size) ? size : 0 };
+}
+
 function assertProposalRead(path) {
   var text = String(path || "").trim().replace(/\\/g, "/");
   if (text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
@@ -1841,6 +1903,23 @@ function handleJobsRoute(req, deps, employee, path) {
     if (!built.ok) return { status: 400, error: built.reason };
     deps.saveJobs(built.jobs);
     return { status: 200, ok: true, job: built.job };
+  }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposal-file") {
+    var fileItemId = String((req.body && req.body.id) || (req.query && req.query.id) || "");
+    if (!/^[A-Za-z0-9!_-]{6,100}$/.test(fileItemId)) return { status: 400, error: "bad-id" };
+    if (!deps.graphItemInfo || !deps.graphItemContent || (deps.graphConfigured && !deps.graphConfigured())) return { status: 503, error: "not-connected" };
+    var fileInfo;
+    try { fileInfo = deps.graphItemInfo(fileItemId); }
+    catch (err) { return { status: 502, error: "file-unavailable" }; }
+    var fileCheck = assertJobFileItem(fileInfo);
+    if (!fileCheck.ok) return { status: fileCheck.reason === "file-not-found" ? 404 : (fileCheck.reason === "file-too-large" ? 413 : 403), error: fileCheck.reason };
+    var fileBody;
+    try { fileBody = deps.graphItemContent(fileItemId); }
+    catch (err) { return { status: 502, error: "file-unavailable" }; }
+    var fileBase64 = String((fileBody && fileBody.contentBase64) || "");
+    if (!fileBase64) return { status: 502, error: "file-unavailable" };
+    if (fileBase64.length > Math.ceil(JOB_FILE_MAX_BYTES * 4 / 3) + 8) return { status: 413, error: "file-too-large" };
+    return { status: 200, ok: true, id: fileItemId, name: fileCheck.name, mimeType: fileCheck.mimeType, size: fileCheck.size, contentBase64: fileBase64 };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposals") {
     var proposalJob = String((req.body && req.body.jobId) || "");
