@@ -17,6 +17,7 @@ import { flushQueue } from "./sync-queue.js";
 import { loadingHtml, safeSection } from "./loading.js";
 import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
+import { sendMany, shrinkPhoto, summarizeFailures } from "./photo-upload.js";
 import { THUMB_BATCH, chunkIds, createPhotoViewer, dataUrl, describeRemote, photoSectionHtml, tileInnerHtml } from "./photo-view.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
@@ -45,7 +46,6 @@ let photoSectionsWired = false;
 /** What the last pick did, shown under the picker on the job screen. kind: "" | "ok" | "warn" | "busy". */
 let jobPhotoStatus = { text: "", kind: "" };
 let jobPhotoBusy = false;
-let lastPhotoServerError = "";
 let timeMessage = "";
 let scopeView = null;
 let scopeMessage = "";
@@ -1187,28 +1187,31 @@ function photoDateStamp(photo) {
 
 function photoTransport() {
   const config = readDeviceConfig(localStorage);
-  if (!config.configured || !serverHealthy || !photosConnected) return { configured: false };
+  // The phone no longer decides on its own that uploads are "not connected". It asks the server and shows the server's answer.
+  if (!config.configured) return { configured: false };
   return {
     configured: true,
     async send({ photo }) {
       const stored = await blobStore.get(photo.photoId);
-      if (!stored) throw new Error("bytes-missing");
+      if (!stored) return { acknowledged: false, error: "the photo is no longer stored on this phone" };
       const bytes = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
       const route = "/api/job-photos/contractors/" + encodeURIComponent(photo.contractor)
         + "/jobs/" + encodeURIComponent(photo.jobLabel)
         + "/stages/" + encodeURIComponent(photo.stage);
-      const remote = await callBackend(route, {
-        contentBase64: bytesToBase64(bytes),
-        dateStamp: photoDateStamp(photo),
-        uniqueId: String(photo.photoId).slice(-8),
-        jobId: photo.jobId
-      });
-      lastPhotoServerError = "";
-      if (remote && remote.signedOut) { lastPhotoServerError = "this phone was signed out"; return { acknowledged: false }; }
+      let remote;
+      try {
+        remote = await callBackend(route, {
+          contentBase64: bytesToBase64(bytes),
+          dateStamp: photoDateStamp(photo),
+          uniqueId: String(photo.photoId).slice(-8),
+          jobId: photo.jobId
+        });
+      } catch (err) {
+        return { acknowledged: false, error: "could not reach the server (" + String((err && err.message) || "no connection").slice(0, 60) + ")" };
+      }
+      if (remote && remote.signedOut) return { acknowledged: false, error: "this phone was signed out" };
       if (remote && remote.ok) return remote.data;
-      const data = (remote && remote.data) || {};
-      lastPhotoServerError = [data.error || (remote && remote.status ? "status " + remote.status : "no answer"), data.detail, data.code].filter(Boolean).join(" ");
-      return { acknowledged: false };
+      return { acknowledged: false, error: describeRemote(remote, "photo uploads") };
     }
   };
 }
@@ -1886,7 +1889,7 @@ function photoReasonText(reason) {
     "job-not-confirmed": "the job was not confirmed",
     "stage-required": "pick a stage first",
     "empty-file": "the file was empty",
-    "not-connected": "photo uploads are not connected right now (server or OneDrive)",
+    "not-connected": "this phone is not signed in to the server. Ask Joe for a new token",
     "bytes-missing": "the photo is no longer stored on this phone",
     "outside-job-photos": "the folder is not allowed",
     "send-failed": "the server did not answer",
@@ -1902,7 +1905,7 @@ async function sendJobPhoto(photo) {
   if (index !== -1 && result.photo) state.photos[index] = result.photo;
   if (result.ok) return "";
   const why = photoReasonText(result.reason);
-  return lastPhotoServerError && (result.reason === "send-failed" || result.reason === "not-acknowledged") ? "server said: " + lastPhotoServerError : why;
+  return result.detail && (result.reason === "send-failed" || result.reason === "not-acknowledged") ? result.detail : why;
 }
 
 function onJobPhotosPicked(input) {
@@ -1912,7 +1915,7 @@ function onJobPhotosPicked(input) {
   return uploadJobStagePhotos(files, stage);
 }
 
-/** Photos picked on the job screen: save each on the phone, send it, and always say what happened. */
+/** Photos picked on the job screen: save each on the phone (shrunk), send a few at a time, and always say what happened. */
 async function uploadJobStagePhotos(fileList, stageId) {
   const files = Array.from(fileList || []);
   const saved = (jobs.jobs || []).find((item) => item.jobId === openJobId);
@@ -1924,41 +1927,73 @@ async function uploadJobStagePhotos(fileList, stageId) {
   jobPhotoBusy = true;
   const stageLabel = (STAGES.find((item) => item.id === stage) || { label: stage }).label;
   const job = { jobId: saved.jobId, jobLabel: saved.jobLabel, client: saved.client || "", status: saved.status, confirmed: true };
-  let sent = 0;
+  let sentNow = 0;
   let skipped = 0;
-  const failures = [];
-  try {
-    for (let i = 0; i < files.length; i += 1) {
-      const file = files[i];
-      const name = (file && file.name) || "photo " + (i + 1);
-      setJobPhotoStatus("Uploading " + (i + 1) + " of " + files.length + " to " + stageLabel + "…", "busy");
-      try {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const planned = await planPhoto({ employeeId: state.employeeId, job, stageId: stage, bytes, addedAt: new Date(), photos: state.photos });
-        let photo = planned.ok ? planned.photo : null;
-        if (!planned.ok) {
-          if (planned.reason === "duplicate" && planned.photo && planned.photo.status === "uploaded") { skipped += 1; continue; }
-          if (planned.reason === "duplicate" && planned.photo) photo = planned.photo;
-          else { failures.push(name + ": " + photoReasonText(planned.reason)); continue; }
-        }
-        try { await blobStore.put(photo.photoId, bytes); }
-        catch { failures.push(name + ": could not keep it on this phone"); continue; }
-        if (planned.ok) state.photos.push(photo);
-        const why = await sendJobPhoto(photo);
-        if (why) failures.push(name + ": " + why); else sent += 1;
-      } catch (err) {
-        failures.push(name + ": " + ((err && err.message) || "unexpected error"));
+  let waiting = 0;
+  let sendResult = { results: [], halted: "" };
+  const problems = [];
+  const items = files.map((file, i) => ({ file, name: (file && file.name) || "photo " + (i + 1), prep: null }));
+  let prepChain = Promise.resolve();
+  // One photo at a time is read, shrunk and saved on the phone; sending runs a few at a time behind it.
+  const doPrepare = async (item) => {
+    try {
+      const bytes = new Uint8Array(await item.file.arrayBuffer());
+      const planned = await planPhoto({ employeeId: state.employeeId, job, stageId: stage, bytes, addedAt: new Date(), photos: state.photos });
+      let photo = planned.ok ? planned.photo : null;
+      if (!planned.ok) {
+        if (planned.reason === "duplicate" && planned.photo && planned.photo.status === "uploaded") return { alreadyUploaded: true };
+        if (planned.reason === "duplicate" && planned.photo) photo = planned.photo;
+        else return { fail: photoReasonText(planned.reason) };
       }
+      const small = await shrinkPhoto(item.file, bytes);
+      try { await blobStore.put(photo.photoId, small.bytes); }
+      catch { return { fail: "could not keep it on this phone" }; }
+      if (planned.ok) state.photos.push(photo);
+      return { photo };
+    } catch (err) {
+      return { fail: (err && err.message) || "unexpected error" };
     }
+  };
+  const prepare = (item) => {
+    if (!item.prep) { prepChain = prepChain.then(() => doPrepare(item)); item.prep = prepChain; }
+    return item.prep;
+  };
+  try {
+    sendResult = await sendMany(items, async (item) => {
+      const prep = await prepare(item);
+      if (prep.fail) { problems.push({ name: item.name, reason: prep.fail }); return ""; }
+      if (prep.alreadyUploaded) { skipped += 1; return ""; }
+      const why = await sendJobPhoto(prep.photo);
+      if (!why) sentNow += 1;
+      return why;
+    }, {
+      onProgress: ({ done, total, failed }) => {
+        setJobPhotoStatus("Uploading to " + stageLabel + ": " + done + " of " + total + " done" + (failed ? ", " + failed + " not sent" : "") + "…", "busy");
+        if (done % 10 === 0) persist().catch(() => {});
+      }
+    });
+    // Anything the sender stopped on is still saved on the phone, so Retry has it.
+    for (const row of sendResult.results) {
+      if (!row.skipped) continue;
+      const prep = await prepare(row.item);
+      if (prep.fail) problems.push({ name: row.item.name, reason: prep.fail });
+      else if (prep.alreadyUploaded) skipped += 1;
+      else waiting += 1;
+    }
+  } catch (err) {
+    problems.push({ name: "upload", reason: (err && err.message) || "unexpected error" });
   } finally {
     jobPhotoBusy = false;
   }
   try { await persist(); } catch { /* the photos are in memory; the next save keeps them */ }
-  let text = sent + " of " + files.length + " photo" + (files.length === 1 ? "" : "s") + " uploaded to " + stageLabel + ".";
+  const failed = sendResult.results.filter((row) => row.reason && !row.skipped).map((row) => ({ name: row.item.name, reason: row.reason })).concat(problems);
+  let text = sentNow + " of " + files.length + " photo" + (files.length === 1 ? "" : "s") + " uploaded to " + stageLabel + ".";
   if (skipped) text += " " + skipped + " already uploaded earlier.";
-  if (failures.length) text += " Not uploaded: " + failures.slice(0, 3).join("; ") + (failures.length > 3 ? "; and " + (failures.length - 3) + " more" : "") + ". They stay on this phone. Tap Retry.";
-  setJobPhotoStatus(text, failures.length ? "warn" : "ok");
-  if (sent) {
+  if (waiting) text += " Stopped sending after repeated failures. " + waiting + " more " + (waiting === 1 ? "is" : "are") + " saved on this phone and not sent.";
+  if (failed.length) text += " Not uploaded: " + summarizeFailures(failed) + ".";
+  if (failed.length || waiting) text += " They stay on this phone. Tap Retry when ready.";
+  setJobPhotoStatus(text, failed.length || waiting ? "warn" : "ok");
+  if (sentNow) {
     invalidateJob(saved.jobId);
     try { await reloadJobDetail(saved.jobId); } catch { /* the saved screen is refreshed on the next open */ }
   }
@@ -1967,24 +2002,26 @@ async function uploadJobStagePhotos(fileList, stageId) {
 
 /** The Retry button: send photos already saved on this phone for the open job that never went up. */
 async function retryJobPhotos() {
-  const waiting = (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded");
-  if (!waiting.length) { setJobPhotoStatus("No photos are waiting. Tap Choose photos to add some; they upload as soon as you tap Done.", "warn"); return; }
+  const waitingPhotos = (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded");
+  if (!waitingPhotos.length) { setJobPhotoStatus("No photos are waiting. Tap Choose photos to add some; they upload as soon as you tap Done.", "warn"); return; }
   if (jobPhotoBusy) { setJobPhotoStatus("Still uploading the last photos.", "warn"); return; }
   jobPhotoBusy = true;
-  let sent = 0;
-  const failures = [];
+  let outcome = { results: [], sent: 0, halted: "" };
   try {
-    for (let i = 0; i < waiting.length; i += 1) {
-      setJobPhotoStatus("Uploading " + (i + 1) + " of " + waiting.length + "…", "busy");
-      try {
-        const why = await sendJobPhoto(waiting[i]);
-        if (why) failures.push(waiting[i].fileName + ": " + why); else sent += 1;
-      } catch (err) { failures.push(waiting[i].fileName + ": " + ((err && err.message) || "unexpected error")); }
-    }
+    outcome = await sendMany(waitingPhotos, (photo) => sendJobPhoto(photo), {
+      onProgress: ({ done, total, failed }) => {
+        setJobPhotoStatus("Uploading: " + done + " of " + total + " done" + (failed ? ", " + failed + " not sent" : "") + "…", "busy");
+        if (done % 10 === 0) persist().catch(() => {});
+      }
+    });
+  } catch (err) {
+    outcome = { results: [], sent: 0, halted: (err && err.message) || "unexpected error" };
   } finally { jobPhotoBusy = false; }
   try { await persist(); } catch { /* kept in memory */ }
-  setJobPhotoStatus(sent + " of " + waiting.length + " uploaded." + (failures.length ? " Not uploaded: " + failures.slice(0, 3).join("; ") + "." : ""), failures.length ? "warn" : "ok");
-  if (sent) { invalidateJob(openJobId); try { await reloadJobDetail(openJobId); } catch { /* next open refreshes */ } }
+  const failed = outcome.results.filter((row) => row.reason).map((row) => ({ name: row.item.fileName, reason: row.reason }));
+  const notSent = failed.filter((row) => row.reason);
+  setJobPhotoStatus(outcome.sent + " of " + waitingPhotos.length + " uploaded." + (outcome.halted && notSent.length > 1 ? " Stopped sending after repeated failures." : "") + (notSent.length ? " Not uploaded: " + summarizeFailures(notSent) + "." : ""), notSent.length ? "warn" : "ok");
+  if (outcome.sent) { invalidateJob(openJobId); try { await reloadJobDetail(openJobId); } catch { /* next open refreshes */ } }
   draw(); show("scope");
 }
 
@@ -2539,7 +2576,10 @@ function bindTabs() {
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     document.documentElement.classList.toggle("holiday-paused", document.visibilityState !== "visible");
+    // A launch-time health check that failed (no signal, server waking) must not stick for the whole session.
+    if (document.visibilityState === "visible" && (!serverHealthy || !photosConnected)) refreshServerHealth().catch(() => {});
   });
+  window.addEventListener("online", () => { if (!serverHealthy || !photosConnected) refreshServerHealth().catch(() => {}); });
   document.addEventListener("click", (event) => {
     if (event.target && event.target.id === "holiday_preview_close") closeHolidayPreview();
     if (event.target && event.target.id === "holiday_preview_back") openHolidayPreview();

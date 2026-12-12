@@ -4,6 +4,7 @@ import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { createJobCache } from "../js/job-cache.js";
+import { uploadTuning } from "../js/photo-upload.js";
 
 // jsdom is a test-only tool kept outside the repo (/workspace/jsdom-tools). Without it these DOM tests are skipped, not failed.
 const candidates = ["/workspace/jsdom-tools/node_modules/jsdom/package.json", new URL("../node_modules/jsdom/package.json", import.meta.url).pathname];
@@ -510,20 +511,20 @@ maybe("when the server refuses the upload the job screen says so, keeps the phot
 });
 
 maybe("every other way a pick can fail also shows a message", async () => {
-  // Photo uploads not connected.
-  let r = await boot(baseRoutes({ "/api/health": () => ({ status: 200, ok: true, photos: false, theme: "auto" }), "/api/jobs/detail": () => detailResponse() }));
+  // The launch health check says "photos not connected": the upload is still tried, and works.
+  let r = await boot(baseRoutes(Object.assign({ "/api/health": () => ({ status: 200, ok: true, photos: false, theme: "auto" }), "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
   await openJob(r.w);
   choosePhotos(r.w, r.w.document.getElementById("job_photo_files"), pickPhotos(r.w, 1));
   await settle(80);
-  assert.match(r.w.document.getElementById("job_photo_status").textContent, /not connected/);
-  assert.equal(uploadCalls(r.calls).length, 0);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /1 of 1 photo uploaded/);
+  assert.equal(uploadCalls(r.calls).length, 1);
   // A server that does not know the upload route: the answer is shown, not swallowed.
   const odd = Object.assign({}, JOB, { client: "Nobody Contracting" });
   r = await boot(baseRoutes({ "/api/jobs": () => ({ status: 200, jobs: [odd], canEdit: true }), "/api/jobs/detail": () => Object.assign(detailResponse(), { job: odd }) }));
   await openJob(r.w);
   choosePhotos(r.w, r.w.document.getElementById("job_photo_files"), pickPhotos(r.w, 1));
   await settle(80);
-  assert.match(r.w.document.getElementById("job_photo_status").textContent, /server said: not-found/);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /this server version has no photo uploads yet/);
   // The Upload button with nothing chosen and nothing waiting.
   r = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
   await openJob(r.w);
@@ -721,4 +722,118 @@ maybe("one preview that fails marks only that tile, and the rest still show", as
   assert.equal(tiles[1].querySelector("img"), null);
   assert.match(tiles[1].textContent, /pre-2\.jpg/);
   assert.match(w.document.querySelector("[data-photo-note]").textContent, /1 preview could not load \(no-thumbnail\)/);
+});
+
+
+/* ---- 1.10.8: photo uploads that cannot be blocked by a stale health flag, and that go up a few at a time ---- */
+uploadTuning.retryDelays = [5, 5];
+async function waitFor(check, ms) {
+  const end = Date.now() + (ms || 8000);
+  while (Date.now() < end) { if (check()) return true; await new Promise((resolve) => setTimeout(resolve, 25)); }
+  return check();
+}
+const statusText = (w) => w.document.getElementById("job_photo_status").textContent;
+
+maybe("a launch health check that failed does not block uploads: the photos are sent and the server decides", async () => {
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/health": () => { throw new Error("offline"); }, "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 2));
+  assert.equal(await waitFor(() => /2 of 2 photos uploaded to Rough-In/.test(statusText(w))), true, statusText(w));
+  assert.equal(uploadCalls(calls).length, 2);
+  assert.equal(/not connected/i.test(statusText(w)), false);
+});
+
+maybe("96 photos go up three at a time, the first one alone, and every one is reported", async () => {
+  let inflight = 0;
+  let peak = 0;
+  let firstDone = false;
+  let startedBeforeFirst = 0;
+  let seen = 0;
+  const handler = async () => {
+    seen += 1;
+    const mine = seen;
+    inflight += 1;
+    peak = Math.max(peak, inflight);
+    if (!firstDone && mine > 1) startedBeforeFirst += 1;
+    await new Promise((resolve) => setTimeout(resolve, 3));
+    inflight -= 1;
+    if (mine === 1) firstDone = true;
+    return UPLOAD_OK();
+  };
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(handler))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 96));
+  assert.equal(await waitFor(() => /96 of 96 photos uploaded to Rough-In/.test(statusText(w)), 30000), true, statusText(w));
+  assert.equal(uploadCalls(calls).length, 96);
+  assert.equal(startedBeforeFirst, 0, "the first photo is sent alone");
+  assert.ok(peak <= 3 && peak >= 2, "at most three at once, peak " + peak);
+});
+
+maybe("photos are shrunk before they are sent", async () => {
+  const realBitmap = globalThis.createImageBitmap;
+  const realCanvas = globalThis.OffscreenCanvas;
+  globalThis.createImageBitmap = async () => ({ width: 4000, height: 3000, close() {} });
+  globalThis.OffscreenCanvas = class { constructor(width, height) { this.width = width; this.height = height; globalThis.__lastCanvas = [width, height]; } getContext() { return { drawImage() {} }; } async convertToBlob() { return new Blob([new Uint8Array([1, 2, 3])]); } };
+  try {
+    const { w, calls, bodies } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
+    await openJob(w);
+    chooseStage(w, "rough-in");
+    choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+    assert.equal(await waitFor(() => /1 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
+    const sent = uploadBodies(calls, bodies)[0];
+    assert.equal(sent.contentBase64, "AQID", "the shrunk bytes were sent, not the original");
+    assert.deepEqual(globalThis.__lastCanvas, [2048, 1536], "longest side 2048, same shape");
+  } finally {
+    globalThis.createImageBitmap = realBitmap;
+    globalThis.OffscreenCanvas = realCanvas;
+  }
+});
+
+maybe("when the server keeps failing the app stops after the first photo, keeps all of them, and shows the real reason once", async () => {
+  let ok = false;
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => (ok ? UPLOAD_OK() : { status: 502, error: "upload-failed", detail: "graph-500" })))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 6));
+  assert.equal(await waitFor(() => /0 of 6 photos uploaded/.test(statusText(w))), true, statusText(w));
+  assert.equal(uploadCalls(calls).length, 3, "one photo tried three times, then it stopped: " + uploadCalls(calls).length);
+  const text = statusText(w);
+  assert.match(text, /upload-failed: graph-500/);
+  assert.match(text, /5 more are saved on this phone/);
+  assert.match(text, /Stopped sending after repeated failures/);
+  assert.equal((text.match(/graph-500/g) || []).length, 1, "the reason is shown once, not once per photo");
+  ok = true;
+  w.document.getElementById("job_photo_upload").click();
+  assert.equal(await waitFor(() => /6 of 6 uploaded/.test(statusText(w))), true, statusText(w));
+});
+
+maybe("a busy moment is retried: a Microsoft rate limit on the first try still ends with the photo uploaded", async () => {
+  let n = 0;
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => { n += 1; return n === 1 ? { status: 502, error: "upload-failed", detail: "graph-429" } : UPLOAD_OK(); }))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+  assert.equal(await waitFor(() => /1 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
+  assert.equal(uploadCalls(calls).length, 2);
+});
+
+maybe("no signal is named as no signal, not as OneDrive being disconnected", async () => {
+  const { w } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => { throw new Error("Failed to fetch"); }))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+  assert.equal(await waitFor(() => /0 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
+  assert.match(statusText(w), /could not reach the server \(Failed to fetch\)/);
+  assert.equal(/OneDrive/.test(statusText(w)), false);
+});
+
+maybe("an OneDrive that is really not connected is reported as the server's answer", async () => {
+  const { w } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => ({ status: 503, error: "not-connected" })))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+  assert.equal(await waitFor(() => /0 of 1 photo uploaded/.test(statusText(w))), true, statusText(w));
+  assert.match(statusText(w), /OneDrive is not connected/);
 });
