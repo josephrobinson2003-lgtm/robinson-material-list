@@ -15,13 +15,13 @@ export function chunkIds(ids, size) {
 }
 
 /** A short, plain reason a photo request failed, for the screen. */
-export function describeRemote(remote) {
+export function describeRemote(remote, what) {
   if (!remote) return "no answer from the server";
   if (remote.signedOut) return "signed out";
   const data = remote.data || {};
-  if (data.error === "not-found") return "this server version has no photo previews yet";
+  if (data.error === "not-found") return "this server version has no " + (what || "photo previews") + " yet";
   if (data.error === "not-connected") return "OneDrive is not connected";
-  const parts = [data.error || (remote.status ? "status " + remote.status : "no answer from the server"), data.code].filter(Boolean);
+  const parts = [data.error || (remote.status ? "status " + remote.status : "no answer from the server"), data.detail, data.code].filter(Boolean);
   return parts.join(": ");
 }
 

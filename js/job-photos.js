@@ -95,8 +95,8 @@ export async function uploadPhoto(photo, transport) {
   let ack;
   try {
     ack = await transport.send({ path: placed.path, fileName: photo.fileName, employeeId: photo.employeeId, photo });
-  } catch {
-    return { ok: false, photo: { ...pending, status: "failed", lastError: "send-failed", bytesKeptLocally: true }, reason: "send-failed" };
+  } catch (err) {
+    return { ok: false, photo: { ...pending, status: "failed", lastError: "send-failed", bytesKeptLocally: true }, reason: "send-failed", detail: String((err && err.message) || "") };
   }
   if (ack && ack.acknowledged === true && ack.remoteItemId && ack.uploadedAt) {
     return {
@@ -114,7 +114,8 @@ export async function uploadPhoto(photo, transport) {
   return {
     ok: false,
     photo: { ...pending, status: "failed", lastError: "not-acknowledged", uploadedAt: null, bytesKeptLocally: true },
-    reason: "not-acknowledged"
+    reason: "not-acknowledged",
+    detail: String((ack && ack.error) || "")
   };
 }
 
