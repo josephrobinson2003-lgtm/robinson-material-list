@@ -105,16 +105,67 @@ function esc(value) {
 }
 
 function $(id) { return document.getElementById(id); }
+/** A time label that never throws on a missing or bad date from storage or the server. */
+function safeLabel(value) {
+  try { return value ? formatChicagoLabel(value) : "time unknown"; } catch { return "time unknown"; }
+}
+const NO_ELEMENT = { addEventListener() {}, removeEventListener() {}, value: "", files: [] };
+/** For event wiring after a draw: a missing element is skipped, never a crash that blanks every tab. */
+function $on(id) { return $(id) || NO_ELEMENT; }
+
+/* ---- Errors are kept and shown, never swallowed into a blank screen. ---- */
+let lastAppError = "";
+function errorText(err) {
+  const text = String((err && (err.message || err.reason)) || err || "unknown error");
+  const where = err && err.stack ? String(err.stack).split("\n").slice(1, 2).join("").trim().replace(/^at\s+/, "").replace(/https?:\/\/[^/]+\//, "") : "";
+  return (text + (where ? " (" + where + ")" : "")).slice(0, 240);
+}
+function reportError(where, err) {
+  lastAppError = where + ": " + errorText(err);
+  try { localStorage.setItem("re_last_error", JSON.stringify({ at: new Date().toISOString(), where, text: errorText(err) })); } catch { /* storage full */ }
+  try { console.error("[crew] " + lastAppError); } catch { /* no console */ }
+}
+let sectionFaultForTest = "";
+/** Tests only: make one section fail on purpose to prove the others still draw. */
+export function setSectionFaultForTest(label) { sectionFaultForTest = String(label || ""); }
+function guardHtml(label, build) {
+  try {
+    if (sectionFaultForTest && sectionFaultForTest === label) throw new Error("test fault in " + label);
+    return build();
+  }
+  catch (err) {
+    reportError(label, err);
+    return '<section class="card"><h2>' + esc(label) + '</h2><p class="warn">This part could not open: ' + esc(errorText(err)) + '. The other tabs still work.</p><div class="actions"><button type="button" class="btn secondary" data-app-reload="1">Try again</button></div></section>';
+  }
+}
+function guardStep(label, fn) {
+  try { return fn(); } catch (err) { reportError(label, err); return undefined; }
+}
+
+/** A saved state from any older version, or a half-written one, becomes a complete state: missing or wrong-typed fields get their defaults. */
+export function normalizeLoadedState(loaded) {
+  const base = emptyState();
+  if (!loaded || typeof loaded !== "object" || Array.isArray(loaded)) return base;
+  const out = Object.assign({}, base, loaded);
+  Object.keys(base).forEach((key) => {
+    const want = base[key];
+    if (Array.isArray(want) && !Array.isArray(out[key])) out[key] = want;
+    else if (want && typeof want === "object" && !Array.isArray(want) && (!out[key] || typeof out[key] !== "object" || Array.isArray(out[key]))) out[key] = want;
+  });
+  return out;
+}
 
 export async function startCrewApp() {
   // Warm-up: the health call goes out first so the server container is awake before the jobs call needs it.
   const healthWarm = refreshServerHealth();
   bookStore = createBrowserStore();
   blobStore = createBrowserBlobStore();
-  const loaded = await bookStore.load();
-  state = loaded || emptyState();
-  state.photos = state.photos || [];
-  state.ptoRequests = state.ptoRequests || [];
+  let loaded = null;
+  try { loaded = await bookStore.load(); } catch (err) { reportError("load", err); }
+  state = normalizeLoadedState(loaded);
+  // Leftovers from older versions or a half-finished photo batch must not stop the app from opening.
+  state.photos = Array.isArray(state.photos) ? state.photos.filter((photo) => photo && typeof photo === "object" && photo.photoId) : [];
+  state.ptoRequests = Array.isArray(state.ptoRequests) ? state.ptoRequests : [];
   if (!state.employeeId) state = setEmployeeName(state, "").state;
   if (!state.employeeName) {
     try {
@@ -122,21 +173,23 @@ export async function startCrewApp() {
       if (prior) state = setEmployeeName(state, prior).state;
     } catch { /* keep blank */ }
   }
-  jobs = loadJobBook();
-  applyCachedJobList();
-  wirePrefetch();
-  wirePhotoSections();
+  jobs = guardStep("job book", () => loadJobBook()) || jobs;
+  guardStep("saved jobs", () => applyCachedJobList());
+  guardStep("prefetch", () => wirePrefetch());
+  guardStep("photo sections", () => wirePhotoSections());
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
   try { draw(); restoreTab(); } catch { /* the loading ring in the page stays until the first good draw */ }
-  await Promise.all([healthWarm, refreshSharedJobs()]);
+  try { await Promise.all([healthWarm.catch(() => {}), refreshSharedJobs()]); } catch (err) { reportError("jobs", err); }
   appStarting = false;
   jobsLoading = false;
   jobsUpdating = false;
   tcInitialLoading = false;
   materialsInitialLoading = false;
   try { draw(); restoreTab(); } catch { /* the full draw below runs again */ }
-  const flushed = await flushQueue(state, unconfiguredBackend());
-  state = flushed.state;
+  try {
+    const flushed = await flushQueue(state, unconfiguredBackend());
+    if (flushed && flushed.state) state = flushed.state;
+  } catch (err) { reportError("queue", err); }
   try {
     tracking = await geofenceCapabilities();
   } catch {
@@ -146,8 +199,8 @@ export async function startCrewApp() {
     await drainNativeEvents();
   } catch { /* saved native events can wait for the next launch */ }
   draw();
-  paintHoliday(themeOverride);
-  setInterval(paintClock, 1000);
+  guardStep("theme", () => paintHoliday(themeOverride));
+  setInterval(() => guardStep("clock", () => paintClock()), 1000);
   const logo = document.getElementById("logo_wrap");
   if (logo) logo.addEventListener("click", () => {
     logoTaps += 1;
@@ -155,7 +208,7 @@ export async function startCrewApp() {
     logoTaps = 0;
     openHolidayPreview();
   });
-  wireMaterials();
+  guardStep("materials", () => wireMaterials());
   window.RobinsonBackend = {
     submitMaterial(list) {
       const config = readDeviceConfig(localStorage);
@@ -837,12 +890,12 @@ async function onPtoCancel(requestId) {
   restoreTab();
 }
 
-function draw() {
+function drawUnsafe() {
   const root = $("crew_panels");
   if (!root) return;
   const today = dutyDateOf(new Date());
   const week = reportWeek(new Date());
-  const review = reviewDay(state, today);
+  const review = guardStep("today", () => reviewDay(state, today)) || { blockers: ["review-unavailable"], visits: [], breaks: [], travel: [], rows: [] };
   const track = trackingLabel(tracking);
   const auth = photoServiceStatus();
   const connected = readDeviceConfig(localStorage).configured && serverHealthy;
@@ -850,7 +903,7 @@ function draw() {
     ? "Confirmed hours go to Joe's private sheet. Sunday email is sent from there."
     : "Sunday email is not connected.";
   root.innerHTML = `
-    <section id="timecards_panel" class="crew" hidden>
+    <section id="timecards_panel" class="crew" hidden>${guardHtml("Timecards", () => `
       ${tcInitialLoading ? loadingHtml({ label: "Loading…", compact: true }) : ""}
       ${privacyOpen ? `<section class="card" id="privacy_card"><h2>Privacy</h2><div class="fields"><div class="full noticebody">${privacyParagraphs(connected).map((p) => "<p>" + esc(p) + "</p>").join("")}
         <button type="button" class="btn secondary" id="privacy_ok">Notice read</button></div></div></section>` : ""}
@@ -879,9 +932,9 @@ function draw() {
           <p class="hint"><button type="button" class="textlink" id="holiday_previews">Holiday previews</button> · <button type="button" class="textlink privacy-reopen">Privacy notice</button></p>
         </div>
       </details>
-      ${serverCard()}
+      ${serverCard()}`)}
     </section>
-    <section id="photos_panel" class="crew" hidden>
+    <section id="photos_panel" class="crew" hidden>${guardHtml("Job photos", () => `
       ${appStarting ? loadingHtml({ label: "Loading…", compact: true }) : ""}
       <p class="pilot">${photosConnected ? "Job photos upload into that job's Photos folder." : "Job photos are not connected."} Employees do not sign in to Microsoft.</p>
       <div class="statusline"><b>${photosConnected ? "Connected" : "Not connected"}</b><span>${photosConnected ? "Tap Upload to send the photos saved on this phone. Copies stay on the phone." : "Joe connects the private photo server once. Browsing and upload stay off until then. Pictures you pick stay on this phone."}</span></div>
@@ -905,20 +958,21 @@ function draw() {
         <p class="hint">Add photos uses the phone's picker for pictures you choose. It does not open the whole camera roll, and where you are now is not treated as the place an older photo was taken. The file name is chosen for you.</p>
         <p class="hint">${esc(photoMessage)}</p>
         <div id="ph_list">${photoHtml()}</div>
-      </section>
+      </section>`)}
     </section>
     <section id="scope_panel" class="crew" hidden>
       <p class="pilot">Each contractor's jobs, with the proposal, photos, materials, and T&amp;M in one place. Task prices are not shown.</p>
-      ${openJobId ? jobScreenHtml() : jobListHtml()}
+      ${guardHtml("Jobs", () => openJobId ? jobScreenHtml() : jobListHtml())}
     </section>
     <section id="pto_panel" class="crew" hidden>
-      ${ptoScreen()}
+      ${guardHtml("PTO", () => ptoScreen())}
     </section>`;
-  $("tc_name").addEventListener("change", async () => {
+  try {
+  $on("tc_name").addEventListener("change", async () => {
     state = setEmployeeName(state, $("tc_name").value).state;
     await persist();
   });
-  $("tc_job").addEventListener("input", () => { state = setJobDraft(state, $("tc_job").value).state; });
+  $on("tc_job").addEventListener("input", () => { state = setJobDraft(state, $("tc_job").value).state; });
   if ($("privacy_ok")) $("privacy_ok").addEventListener("click", async () => {
     markPrivacyNoticeRead(localStorage);
     state = acknowledgePrivacy(state).state;
@@ -927,16 +981,16 @@ function draw() {
     draw();
     restoreTab();
   });
-  $("tc_optin").addEventListener("change", async () => {
+  $on("tc_optin").addEventListener("change", async () => {
     state = setLocationOptIn(state, $("tc_optin").checked, new Date()).state;
     await persist();
     timeMessage = state.locationOptIn ? "Location suggestions can run when you tap the button." : "Location suggestions are off.";
     draw(); restoreTab();
   });
-  $("tc_use").addEventListener("click", () => useJob($("tc_job").value));
-  $("ph_use").addEventListener("click", () => useJob($("ph_job").value));
-  $("tc_suggest").addEventListener("click", () => suggestJob("timecards"));
-  $("ph_suggest").addEventListener("click", () => suggestJob("photos"));
+  $on("tc_use").addEventListener("click", () => useJob($("tc_job").value));
+  $on("ph_use").addEventListener("click", () => useJob($("ph_job").value));
+  $on("tc_suggest").addEventListener("click", () => suggestJob("timecards"));
+  $on("ph_suggest").addEventListener("click", () => suggestJob("photos"));
   if ($("tc_punch")) $("tc_punch").addEventListener("click", () => onPunch());
   if ($("tc_break")) $("tc_break").addEventListener("click", () => startKind("break"));
   if ($("tc_resume")) $("tc_resume").addEventListener("click", () => {
@@ -952,8 +1006,8 @@ function draw() {
     if (field) field.value = button.getAttribute("data-pick-job");
     finishClockIn(button.getAttribute("data-pick-job"));
   }));
-  $("tc_spot").addEventListener("click", () => saveCurrentSpot());
-  $("tc_arm").addEventListener("click", async () => {
+  $on("tc_spot").addEventListener("click", () => saveCurrentSpot());
+  $on("tc_arm").addEventListener("click", async () => {
     await refreshAddressPins();
     const result = await armTracking(matchPins(), dutyDateOf(new Date()));
     const armWhy = {
@@ -967,7 +1021,7 @@ function draw() {
     tracking = await geofenceCapabilities();
     draw(); restoreTab();
   });
-  $("tc_confirm").addEventListener("click", async () => {
+  $on("tc_confirm").addEventListener("click", async () => {
     const result = confirmDay(state, today, new Date());
     timeMessage = result.ok ? "Your day is confirmed. It is still only saved on this phone." : "Review the list before confirming.";
     if (result.ok) {
@@ -1021,16 +1075,18 @@ function draw() {
     }
     draw(); restoreTab();
   });
-  $("tc_off").addEventListener("click", async () => {
+  $on("tc_off").addEventListener("click", async () => {
     const result = confirmDidNotWork(state, today, new Date());
     timeMessage = result.ok ? "Recorded that you did not work. No hours were added." : "Resolve open items, or confirm the hours you entered.";
     if (result.ok) state = result.state;
     await persist(); draw(); restoreTab();
   });
-  $("tc_json").addEventListener("click", () => download("timecard.json", JSON.stringify(buildEmployeeExport(state), null, 2), "application/json"));
-  $("tc_csv").addEventListener("click", () => download("timecard.csv", toCsv(buildEmployeeExport(state)), "text/csv"));
-  $("tc_pdf").addEventListener("click", () => downloadPdf());
-  $("ph_files").addEventListener("change", (event) => addFiles(event.target.files));
+  $on("tc_json").addEventListener("click", () => download("timecard.json", JSON.stringify(buildEmployeeExport(state), null, 2), "application/json"));
+  $on("tc_csv").addEventListener("click", () => download("timecard.csv", toCsv(buildEmployeeExport(state)), "text/csv"));
+  $on("tc_pdf").addEventListener("click", () => downloadPdf());
+  $on("ph_files").addEventListener("change", (event) => addFiles(event.target.files));
+  } catch (err) { reportError("timecards buttons", err); }
+  try {
   // The job screen does not draw the jobs list, so #scope_find is not there while a job is open.
   if ($("scope_find")) $("scope_find").addEventListener("click", () => findScopeFromHere());
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
@@ -1052,6 +1108,8 @@ function draw() {
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
   if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
   if ($("job_archive")) $("job_archive").addEventListener("click", () => archiveOpenJob());
+  } catch (err) { reportError("jobs buttons", err); }
+  try {
   const ptoHours = $("pto_hours");
   if ($("pto_prev")) $("pto_prev").addEventListener("click", () => { shiftPtoMonth(-1); });
   if ($("pto_next")) $("pto_next").addEventListener("click", () => { shiftPtoMonth(1); });
@@ -1059,7 +1117,7 @@ function draw() {
   root.querySelectorAll("[data-pto-cancel]").forEach((button) => button.addEventListener("click", () => onPtoCancel(button.getAttribute("data-pto-cancel"))));
   root.querySelectorAll("[data-pto-approve]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-approve"), "approve")));
   root.querySelectorAll("[data-pto-deny]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-deny"), "deny")));
-  $("ph_upload").addEventListener("click", async () => {
+  $on("ph_upload").addEventListener("click", async () => {
     if (!photosConnected) await refreshServerHealth();
     const transport = photoTransport();
     let sent = 0;
@@ -1075,6 +1133,8 @@ function draw() {
       : sent + " uploaded." + (failed ? " " + failed + " did not upload and stay on this phone." : "");
     await persist(); draw(); show("photos");
   });
+  } catch (err) { reportError("pto buttons", err); }
+  try {
   root.querySelectorAll("[data-accept]").forEach((button) => button.addEventListener("click", async () => {
     const result = acceptSuggestion(state, button.getAttribute("data-accept"), new Date());
     if (result.ok) state = result.state;
@@ -1098,14 +1158,30 @@ function draw() {
     state = deletePin(state, button.getAttribute("data-drop-pin"), new Date()).state;
     await persist(); draw(); restoreTab();
   }));
-  fillJobList();
-  paintClock();
+  } catch (err) { reportError("review buttons", err); }
+  root.querySelectorAll("[data-app-reload]").forEach((button) => button.addEventListener("click", () => { try { location.reload(); } catch { /* ignore */ } }));
+  guardStep("job list", () => fillJobList());
+  guardStep("clock", () => paintClock());
   if (punchFlash) {
     const flash = punchFlash;
     setTimeout(() => { if (punchFlash === flash) punchFlash = ""; }, 900);
   }
-  restoreTab();
-  ensureOpenStageThumbs();
+  guardStep("tab", () => restoreTab());
+  Promise.resolve().then(() => ensureOpenStageThumbs()).catch((err) => reportError("photo previews", err));
+}
+
+/** Every redraw goes through here: if drawing fails, the tabs still get a panel each with the reason. */
+function draw() {
+  try { drawUnsafe(); return; }
+  catch (err) { reportError("draw", err); }
+  const root = $("crew_panels");
+  if (!root) return;
+  const note = (label) => '<section class="card"><h2>' + esc(label) + '</h2><p class="warn">This screen could not open: ' + esc(lastAppError) + '</p><div class="actions"><button type="button" class="btn secondary" data-app-reload="1">Try again</button></div></section>';
+  try {
+    root.innerHTML = '<section id="timecards_panel" class="crew" hidden>' + note("Timecards") + '</section><section id="photos_panel" class="crew" hidden>' + note("Job photos") + '</section><section id="scope_panel" class="crew" hidden>' + note("Jobs") + '</section><section id="pto_panel" class="crew" hidden>' + note("PTO") + "</section>";
+    root.querySelectorAll("[data-app-reload]").forEach((button) => button.addEventListener("click", () => { try { location.reload(); } catch { /* ignore */ } }));
+    restoreTab();
+  } catch (err) { reportError("fallback", err); }
 }
 
 function reviewHtml(review) {
@@ -1149,8 +1225,8 @@ function rowHtml(item) {
   const choice = row.status === "suggested" ? '<div class="actions"><button type="button" class="btn secondary" data-accept="' + esc(item.entry.entryId) + '">Accept suggestion</button><input class="t" placeholder="Why remove it"><button type="button" class="btn secondary" data-reject="' + esc(item.entry.entryId) + '">Remove</button></div>' : "";
   const travelLine = row.travelMinutes ? "<p>" + esc(row.travelMinutes) + " min travel from " + esc(row.travelFromJobLabel || "the previous job") + " is included on this job.</p>" : "";
   const when = row.intervalStart && row.intervalStart !== row.start
-    ? esc(formatChicagoLabel(row.intervalStart)) + " to " + esc(row.end ? formatChicagoLabel(row.end) : "end not set") + " (on site " + esc(formatChicagoLabel(row.onSiteStart || row.start)) + ")"
-    : esc(row.start ? formatChicagoLabel(row.start) : "start not set") + " to " + esc(row.end ? formatChicagoLabel(row.end) : "end not set");
+    ? esc(safeLabel(row.intervalStart)) + " to " + esc(row.end ? safeLabel(row.end) : "end not set") + " (on site " + esc(safeLabel(row.onSiteStart || row.start)) + ")"
+    : esc(row.start ? safeLabel(row.start) : "start not set") + " to " + esc(row.end ? safeLabel(row.end) : "end not set");
   return `<article class="visit"><b>${esc(row.jobLabel)}</b> <span class="pill">${esc(label)}</span><p>${esc(row.kind)} · ${when}</p>${travelLine}${row.kind === "break" ? "<p>Paid break.</p>" : ""}${row.lowAccuracy ? "<p>Location was coarse or unavailable.</p>" : ""}${note}${choice}<p class="hint">${esc(statusWord(row.syncStatus))}</p></article>`;
 }
 
@@ -1194,7 +1270,14 @@ function photoTransport() {
     async send({ photo }) {
       const stored = await blobStore.get(photo.photoId);
       if (!stored) return { acknowledged: false, error: "the photo is no longer stored on this phone" };
-      const bytes = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
+      let bytes = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
+      // Photos saved by older versions (or before shrinking worked) are full size: shrink them before sending.
+      if (bytes.length > 1500000) {
+        try {
+          const small = await shrinkPhoto(new Blob([bytes], { type: "image/jpeg" }), bytes);
+          if (small.shrunk) { bytes = small.bytes; blobStore.put(photo.photoId, small.bytes).catch(() => {}); }
+        } catch { /* send the original */ }
+      }
       const route = "/api/job-photos/contractors/" + encodeURIComponent(photo.contractor)
         + "/jobs/" + encodeURIComponent(photo.jobLabel)
         + "/stages/" + encodeURIComponent(photo.stage);
@@ -1481,7 +1564,9 @@ function jobsStillLoading() {
 }
 
 function jobButtons() {
-  const shared = (jobs.jobs || []).filter((job) => job.source === "server" || serverJobIds.indexOf(job.jobId) !== -1);
+  // serverJobIds is null until the server (or the saved copy) has answered: a phone that starts offline must still draw.
+  const known = Array.isArray(serverJobIds) ? serverJobIds : [];
+  const shared = (jobs.jobs || []).filter((job) => job && (job.source === "server" || known.indexOf(job.jobId) !== -1));
   const groups = groupJobsByContractor(shared.length ? shared : (jobs.jobs || []));
   if (!groups.length && jobsStillLoading()) return loadingHtml({ label: "Loading jobs…" });
   if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
@@ -1585,7 +1670,7 @@ function jobDetailHtml() {
   const visitHtml = scheduleView.reason
     ? ""
     : (visits.length
-      ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? formatChicagoLabel(row.start) : "") + "</p>").join("")
+      ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? safeLabel(row.start) : "") + "</p>").join("")
       : "<p>Nothing on the calendar matches this job.</p>");
   if (jobDetail && jobDetail.loading) {
     const skel = () => "";
@@ -1622,7 +1707,7 @@ function scheduleHtml() {
   }
   const flags = scheduleView.flagged || [];
   if (!flags.length) return "";
-  const flagHtml = flags.map((row) => "<p><b>" + esc(row.title || "Event") + "</b> " + esc(row.reason === "ambiguous" ? "More than one job matches. Nothing was guessed." : "No saved job address matches. Nothing was guessed.") + (row.start ? "<br>" + esc(formatChicagoLabel(row.start)) : "") + "</p>").join("");
+  const flagHtml = flags.map((row) => "<p><b>" + esc(row.title || "Event") + "</b> " + esc(row.reason === "ambiguous" ? "More than one job matches. Nothing was guessed." : "No saved job address matches. Nothing was guessed.") + (row.start ? "<br>" + esc(safeLabel(row.start)) : "") + "</p>").join("");
   return `<section class="card"><h2>Calendar needs a match</h2>${flagHtml}</section>`;
 }
 
@@ -2167,7 +2252,7 @@ function photoHtml() {
   return state.photos.map((photo) => `<article class="visit"><b>${esc(photo.fileName)}</b> <span class="pill">${esc(statusWord(photo.status))}</span>
     <p>${esc(photo.jobLabel)} · ${esc(photo.stageLabel)}</p>
     <p>${photo.captureTimeKnown ? "Camera clock: " + esc(photo.capturedAtRaw) + " (time zone unknown)" : "Camera time was not in the file. It was not guessed."}</p>
-    <p>Added ${esc(formatChicagoLabel(photo.addedAt))}. Upload time: ${photo.uploadedAt ? esc(photo.uploadedAt) : "not uploaded"}.</p>
+    <p>Added ${esc(safeLabel(photo.addedAt))}. Upload time: ${photo.uploadedAt ? esc(photo.uploadedAt) : "not uploaded"}.</p>
     <p>This photo's place was not taken from where the phone is now.</p></article>`).join("");
 }
 
@@ -2573,6 +2658,11 @@ function bindTabs() {
   });
 }
 
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("error", (event) => reportError("script", (event && event.error) || (event && event.message) || "error"));
+  window.addEventListener("unhandledrejection", (event) => reportError("async", event && event.reason));
+}
+
 if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", () => {
     document.documentElement.classList.toggle("holiday-paused", document.visibilityState !== "visible");
@@ -2595,17 +2685,11 @@ if (typeof document !== "undefined") {
     bindTabs();
     /* Paint the holiday theme first so it shows even if startup fails later. */
     try { paintHoliday(themeOverride); } catch { /* theme is decoration only */ }
-    startCrewApp().catch(() => {
+    startCrewApp().catch((err) => {
+      reportError("startup", err);
       try { paintHoliday(themeOverride); } catch { /* theme is decoration only */ }
-      const root = document.getElementById("crew_panels");
-      if (!root) return;
-      /* If the panels were already drawn, keep them instead of blanking the app. */
-      if (root.querySelector("#timecards_panel")) return;
-      try {
-        draw();
-      } catch {
-        root.textContent = "Timecards could not open on this phone.";
-      }
+      /* draw() never throws: it shows each tab, or each tab's reason. */
+      draw();
     });
   });
 }

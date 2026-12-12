@@ -81,8 +81,8 @@ test("job pages show buttons, not OneDrive links, and 1.10.3 ships the viewer", 
   const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(sw, /\.\/js\/file-viewer\.js/);
   const gradle = readFileSync(new URL("../native/android/app/build.gradle", import.meta.url), "utf8");
-  assert.match(gradle, /versionCode 25/);
-  assert.match(gradle, /versionName "1\.10\.8"/);
+  assert.match(gradle, /versionCode 26/);
+  assert.match(gradle, /versionName "1\.10\.9"/);
   const plugin = readFileSync(new URL("../native/android/app/src/main/java/com/robinsonelectrical/crew/FileOpenerPlugin.java", import.meta.url), "utf8");
   assert.match(plugin, /name = "RobinsonFileOpener"/);
   assert.match(plugin, /FileProvider\.getUriForFile/);
