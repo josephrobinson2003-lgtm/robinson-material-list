@@ -3,7 +3,7 @@
 import { createId } from "./ids.js";
 import { dutyDateOf } from "./chicago-time.js";
 import { filenameDateFromCapture, readJpegCaptureTime } from "./exif.js";
-import { assertInsideJobPhotos, jobPhotoPath, photoFileName as buildPhotoFileName, stageById } from "./photo-paths.js";
+import { assertInsideJobPhotos, contractorFolderForClient, jobFolderName, jobPhotoPath, photoFileName as buildPhotoFileName, stageById } from "./photo-paths.js";
 
 export { STAGES, KNOWN_CONTRACTORS } from "./photo-paths.js";
 
@@ -22,7 +22,11 @@ export function photoFileName(input) {
 
 export async function planPhoto({ employeeId, job, contractor, stageId, bytes, addedAt, photos }) {
   if (!job || !job.jobId || !job.confirmed) return { ok: false, reason: "job-not-confirmed" };
-  if (!contractor) return { ok: false, reason: "contractor-required" };
+  const client = job.client != null ? job.client : (contractor || "");
+  const mapped = contractorFolderForClient(client);
+  if (!mapped.ok) return { ok: false, reason: mapped.reason, client: mapped.client };
+  const place = jobFolderName(job.jobLabel);
+  if (!place.ok) return place;
   const stage = stageById(stageId);
   if (!stage) return { ok: false, reason: "stage-required" };
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
@@ -40,7 +44,9 @@ export async function planPhoto({ employeeId, job, contractor, stageId, bytes, a
     photoId,
     employeeId,
     dateStamp,
-    contractor,
+    contractor: mapped.folder,
+    client,
+    jobFolder: place.value,
     jobId: job.jobId,
     jobLabel: job.jobLabel,
     stage: stage.id,
@@ -69,8 +75,8 @@ export async function uploadPhoto(photo, transport) {
     return { ok: false, photo: { ...photo, status: "saved-on-phone", uploadedAt: null }, reason: "not-connected" };
   }
   const placed = jobPhotoPath({
-    contractor: photo.contractor,
-    jobAddress: photo.jobLabel,
+    client: photo.client != null ? photo.client : photo.contractor,
+    jobAddress: photo.jobFolder || photo.jobLabel,
     stageLabel: photo.stageLabel,
     fileName: photo.fileName
   });
