@@ -1,0 +1,2063 @@
+/** Pure rules for the company Apps Script. No sheet, mail, or Microsoft calls. */
+
+var TIMECARD_HEADERS = [
+  "employeeId", "employeeName", "dutyDate", "jobId", "jobLabel", "kind",
+  "start", "end", "elapsedMinutes", "travelMinutes", "travelFromJobId",
+  "billableMinutes", "confirmedAt", "entryId", "revision", "workNote"
+];
+
+var MATERIAL_HEADERS = [
+  "listId", "employeeId", "employeeName", "date", "jobId", "address",
+  "customer", "description", "notes", "itemsJson", "savedAt", "listKind"
+];
+
+var SCOPE_HEADERS = ["jobId", "address", "lat", "lng", "contractor", "tasksJson", "updatedAt"];
+
+var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt"];
+
+/** Read-only JR scope files. Nothing in this folder is written. */
+var SCOPES_FOLDER = "Desktop/Robinson Electrical/Accounting/Scopes";
+
+/** Read-only. These two proposal folders only. Bids, invoices, and the rest of Accounting stay closed, and nothing here is written. */
+var PROPOSAL_FOLDERS = [
+  "Desktop/Robinson Electrical/Accounting/.Proposals",
+  "Desktop/Robinson Electrical/Accounting/.Proposals/Job Proposals"
+];
+
+var JOB_BLOCK_START = "--- Robinson Electrical ---";
+var JOB_BLOCK_END = "--- end Robinson Electrical ---";
+
+var PTO_HEADERS = [
+  "requestId", "employeeId", "employeeName", "date", "hours", "status",
+  "calendarEventId", "createdAt", "cancelledAt", "notifiedAt", "kind"
+];
+var PTO_OWNER_EMAIL = "RobinsonElectricalLlc@gmail.com";
+var PTO_DAY_HOURS = 8;
+var PTO_DEFAULT_RENEWAL = "2025-10-27";
+
+var FORBIDDEN_KEYS = {
+  payRate: true, wage: true, wages: true, loadedCost: true, loadedLabor: true,
+  actualCost: true, bidAmount: true, bidPrice: true, bid: true, bids: true,
+  margin: true, profit: true, billingRate: true, costRate: true, hourlyCost: true,
+  markup: true, latitude: true, longitude: true,
+  lat: true, lon: true, lng: true, refreshToken: true, access_token: true,
+  clientSecret: true, client_secret: true
+};
+
+var PHOTO_STAGES = { "rough-in": "Rough-In", "trim": "Trim", "finished": "Finished", "Rough-In": "Rough-In", "Trim": "Trim", "Finished": "Finished" };
+var BLOCKED_SEGMENT = /^(accounting|payroll|financial|bids?|invoices?)$/i;
+
+/** Exact OneDrive folder names under Desktop/Robinson Electrical/Jobs.
+ *  Keep this list identical to CONTRACTOR_FOLDERS in js/photo-paths.js. */
+var LEGACY_JOB_PHOTOS_ROOT = "Job Photos";
+var JOB_TREE_ROOT = "Desktop/Robinson Electrical/Jobs";
+var PHOTOS_DIR = "Photos";
+var HOMEOWNERS_FOLDER = "Homeowners";
+var CONTRACTOR_FOLDERS = [
+  "BluSky",
+  "Chris Neff Contracting",
+  "Collison Contracting",
+  "Homeowners",
+  "Horn Restoration",
+  "MCK Designs",
+  "PuroClean",
+  "Scout Roe Construction",
+  "Storyboard Living",
+  "Terra Nova",
+  "Togadere Properties",
+  "Winters Real Estate LLC"
+];
+var CLIENT_FOLDER_ALIASES = { "blusky restoration": "BluSky" };
+var JOB_TREE_PARTS = JOB_TREE_ROOT.split("/");
+
+function hashToken(token) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token || ""), Utilities.Charset.UTF_8);
+  var out = "";
+  for (var i = 0; i < bytes.length; i++) {
+    var value = bytes[i];
+    if (value < 0) value += 256;
+    var hex = value.toString(16);
+    out += hex.length === 1 ? "0" + hex : hex;
+  }
+  return out;
+}
+
+function findEmployee(directory, token) {
+  if (!token) return null;
+  var hash = hashToken(token);
+  var rows = directory || [];
+  for (var i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].tokenHash === hash && !rows[i].revoked) return rows[i];
+  }
+  return null;
+}
+
+function addEmployeeRecord(directory, name, token, policy) {
+  var clean = String(name || "").trim();
+  if (!clean) return { ok: false, reason: "name-required" };
+  if (!token || String(token).length < 16) return { ok: false, reason: "token-too-short" };
+  var next = (directory || []).slice();
+  var employeeId = "emp_" + hashToken(clean + "|" + token).slice(0, 12);
+  var row = { employeeId: employeeId, name: clean, tokenHash: hashToken(token), revoked: false };
+  var assigned = applyPtoFields(row, policy);
+  if (policy && !assigned.ok) return assigned;
+  next.push(assigned.row || row);
+  return { ok: true, directory: next, employee: { employeeId: employeeId, name: clean, revoked: false } };
+}
+
+function applyPtoFields(row, policy) {
+  if (!policy) return { ok: true, row: row };
+  var start = String(policy.startDate || policy.ptoStartDate || policy.renewalDate || "").trim();
+  var allowance = Number(policy.allowanceHours != null ? policy.allowanceHours : policy.ptoAllowanceHours);
+  var holidays = Number(policy.holidayHours != null ? policy.holidayHours : policy.ptoHolidayHours);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) return { ok: false, reason: "date-required" };
+  if (!isFinite(allowance) || allowance <= 0) return { ok: false, reason: "allowance" };
+  if (!isFinite(holidays) || holidays < 0) return { ok: false, reason: "holiday-hours" };
+  var copy = {};
+  Object.keys(row || {}).forEach(function (key) { copy[key] = row[key]; });
+  copy.ptoStartDate = start;
+  copy.ptoAllowanceHours = allowance;
+  copy.ptoHolidayHours = holidays;
+  return { ok: true, row: copy };
+}
+
+function assignEmployeePtoPolicy(directory, who, startDate, allowanceHours, holidayHours) {
+  var key = String(who || "").trim();
+  var matches = (directory || []).filter(function (row) {
+    return row && (row.employeeId === key || String(row.name || "").toLowerCase() === key.toLowerCase());
+  });
+  if (matches.length !== 1) return { ok: false, reason: matches.length ? "ambiguous" : "unknown-employee" };
+  var applied = applyPtoFields(matches[0], { startDate: startDate, allowanceHours: allowanceHours, holidayHours: holidayHours });
+  if (!applied.ok) return applied;
+  var next = (directory || []).map(function (row) {
+    return row && row.employeeId === matches[0].employeeId ? applied.row : row;
+  });
+  return { ok: true, directory: next, employeeId: matches[0].employeeId };
+}
+
+function persistableEmployee(row) {
+  var copy = { employeeId: row.employeeId, name: row.name, tokenHash: row.tokenHash, revoked: !!row.revoked };
+  var policy = employeePtoPolicy(row);
+  if (policy.configured) {
+    copy.ptoStartDate = policy.renewalDate;
+    copy.ptoAllowanceHours = policy.allowanceHours;
+    copy.ptoHolidayHours = policy.holidayHours;
+  }
+  if (row && (row.role === "owner" || row.role === "admin")) copy.role = row.role;
+  return copy;
+}
+
+function assignEmployeeRole(directory, who, role) {
+  var clean = String(role || "").trim().toLowerCase();
+  if (clean !== "owner" && clean !== "admin" && clean !== "crew") return { ok: false, reason: "role" };
+  var key = String(who || "").trim();
+  var matches = (directory || []).filter(function (row) {
+    return row && (row.employeeId === key || String(row.name || "").toLowerCase() === key.toLowerCase());
+  });
+  if (matches.length !== 1) return { ok: false, reason: matches.length ? "ambiguous" : "unknown-employee" };
+  var next = (directory || []).map(function (row) {
+    if (!row || row.employeeId !== matches[0].employeeId) return row;
+    var copy = persistableEmployee(row);
+    if (clean === "crew") delete copy.role;
+    else copy.role = clean;
+    return copy;
+  });
+  return { ok: true, directory: next, employeeId: matches[0].employeeId, name: matches[0].name, role: clean };
+}
+
+function canEditJobs(employee, crewEdit) {
+  if (!employee || employee.revoked) return false;
+  var role = String(employee.role || "").toLowerCase();
+  if (role === "owner" || role === "admin") return true;
+  return crewEdit === true;
+}
+
+function canApprovePto(employee) {
+  if (!employee || employee.revoked) return false;
+  var role = String(employee.role || "").toLowerCase();
+  return role === "owner" || role === "admin";
+}
+
+function revokeEmployee(directory, who) {
+  var key = String(who || "").trim();
+  var matches = (directory || []).filter(function (row) {
+    return row && (row.employeeId === key || String(row.name || "").toLowerCase() === key.toLowerCase());
+  });
+  if (!key || matches.length !== 1) return { ok: false, reason: !key || !matches.length ? "unknown-employee" : "ambiguous" };
+  var next = (directory || []).map(function (row) {
+    if (!row || row.employeeId !== matches[0].employeeId) return row;
+    var copy = persistableEmployee(row);
+    copy.revoked = true;
+    return copy;
+  });
+  return { ok: true, directory: next, employeeId: matches[0].employeeId, name: matches[0].name };
+}
+
+function adminResultLines(kind, result, webAppUrl) {
+  var lines = [];
+  if (webAppUrl && /\/dev$/.test(webAppUrl)) {
+    lines.push("Web app address: this run only knows the /dev test address, which phones cannot use. Give phones the /exec address from Deploy > Manage deployments.");
+  } else if (webAppUrl) lines.push("Web app address: " + webAppUrl);
+  if (!result) {
+    lines.push(kind + " returned nothing.");
+    return lines;
+  }
+  if (result.ok === false) {
+    lines.push(kind + " did not finish: " + (result.reason || "failed") + ".");
+    return lines;
+  }
+  if (result.token) {
+    lines.push("NEW TOKEN for " + (result.name || "employee") + " (copy now, shown only once): " + result.token);
+    lines.push("Employee id: " + (result.employeeId || ""));
+    if (result.ptoStartDate) lines.push("PTO start " + result.ptoStartDate + ". Vacation hours " + result.allowanceHours + ". Holiday hours " + result.holidayHours + ".");
+    else lines.push("PTO is not set yet. Run setEmployeePtoPolicy or fill in the ADMIN SETTINGS dates and hours.");
+    lines.push("The script stores only a hash of this token. This log is the only copy.");
+    return lines;
+  }
+  if (Object.prototype.toString.call(result) === "[object Array]") {
+    if (!result.length) {
+      lines.push(kind + ": no employees yet.");
+      return lines;
+    }
+    result.forEach(function (row) {
+      var line = (row.name || "") + "  id " + (row.employeeId || "");
+      if (row.revoked) line += "  REVOKED";
+      if (row.ptoStartDate) line += "  PTO starts " + row.ptoStartDate + ", vacation " + row.allowanceHours + " hours, holidays " + row.holidayHours + " hours";
+      else if (row.configured === false || row.allowanceHours == null) line += "  PTO not set up";
+      if (row.role === "owner" || row.role === "admin") line += "  " + row.role;
+      lines.push(line);
+    });
+    return lines;
+  }
+  if (result.ok === true) {
+    lines.push(kind + " ok" + (result.name ? " for " + result.name : "") + (result.employeeId ? " (" + result.employeeId + ")" : "") + ".");
+    if (result.ptoStartDate) lines.push("PTO start " + result.ptoStartDate + ". Vacation hours " + result.allowanceHours + ". Holiday hours " + result.holidayHours + ".");
+    if (result.role) lines.push("Role: " + result.role + ".");
+    return lines;
+  }
+  lines.push(kind + " finished.");
+  return lines;
+}
+
+function publicEmployees(directory) {
+  return (directory || []).map(function (row) {
+    return { employeeId: row.employeeId, name: row.name, revoked: !!row.revoked };
+  });
+}
+
+function weekdayOfDutyDate(dutyDate) {
+  var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dutyDate || "");
+  if (!match) return "";
+  var utcGuess = Date.UTC(+match[1], +match[2] - 1, +match[3], 12, 0, 0);
+  var fmt = new Intl.DateTimeFormat("en-US", { timeZone: "America/Chicago", weekday: "short", hourCycle: "h23" });
+  var bag = {};
+  fmt.formatToParts(new Date(utcGuess)).forEach(function (part) { bag[part.type] = part.value; });
+  return bag.weekday || "";
+}
+
+function addCalendarDays(dutyDate, days) {
+  var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dutyDate || "");
+  if (!match) return "";
+  var dt = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3] + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function payWeekContaining(dutyDate) {
+  var order = { Mon: 0, Tue: 1, Wed: 2, Thu: 3, Fri: 4, Sat: 5, Sun: 6 };
+  var weekday = weekdayOfDutyDate(dutyDate);
+  if (!weekday || weekday === "Sun") {
+    return { inPayWeek: false, weekStart: null, weekEnd: null, sendOn: null, weekStartRule: "monday-saturday" };
+  }
+  var weekStart = addCalendarDays(dutyDate, -order[weekday]);
+  return {
+    inPayWeek: true,
+    weekStart: weekStart,
+    weekEnd: addCalendarDays(weekStart, 5),
+    sendOn: addCalendarDays(weekStart, 6),
+    weekStartRule: "monday-saturday"
+  };
+}
+
+function reportWeekFromDutyDate(dutyDate) {
+  var anchor = weekdayOfDutyDate(dutyDate) === "Sun" ? addCalendarDays(dutyDate, -1) : dutyDate;
+  return payWeekContaining(anchor);
+}
+
+function dutyDateInChicago(date) {
+  var fmt = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit"
+  });
+  var bag = {};
+  fmt.formatToParts(date).forEach(function (part) { bag[part.type] = part.value; });
+  return bag.year + "-" + bag.month + "-" + bag.day;
+}
+
+function reportWeek(asOf) {
+  return reportWeekFromDutyDate(dutyDateInChicago(asOf instanceof Date ? asOf : new Date(asOf)));
+}
+
+function inPayWeek(dutyDate, week) {
+  return !!(dutyDate && week && week.weekStart && dutyDate >= week.weekStart && dutyDate <= week.weekEnd);
+}
+
+function containsForbidden(value, found) {
+  found = found || [];
+  if (!value || typeof value !== "object") return found;
+  if (Object.prototype.toString.call(value) === "[object Array]") {
+    value.forEach(function (item) { containsForbidden(item, found); });
+    return found;
+  }
+  Object.keys(value).forEach(function (key) {
+    if (FORBIDDEN_KEYS[key]) found.push(key);
+    else containsForbidden(value[key], found);
+  });
+  return found;
+}
+
+function elapsedMinutes(start, end) {
+  if (!start || !end) return 0;
+  var ms = new Date(end).getTime() - new Date(start).getTime();
+  if (!isFinite(ms) || ms < 0) return 0;
+  return Math.round(ms / 60000);
+}
+
+function cleanupProvisional(rows) {
+  var kept = [];
+  var removed = 0;
+  (rows || []).forEach(function (row) {
+    if (row && row.confirmationState === "confirmed" && row.status !== "void" && row.status !== "suggested" && row.start && row.end) kept.push(row);
+    else removed++;
+  });
+  return { kept: kept, removed: removed };
+}
+
+function rowsForEmployee(rows, employeeId) {
+  return (rows || []).filter(function (row) { return row && row.employeeId === employeeId; });
+}
+
+function csvCell(value) {
+  var text = value == null ? "" : String(value);
+  if (/[",\n]/.test(text)) return '"' + text.replace(/"/g, '""') + '"';
+  return text;
+}
+
+function buildWeeklyCsv(rows) {
+  var lines = [TIMECARD_HEADERS.join(",")];
+  (rows || []).forEach(function (row) {
+    lines.push(TIMECARD_HEADERS.map(function (key) { return csvCell(row[key]); }).join(","));
+  });
+  return lines.join("\n") + "\n";
+}
+
+function subjectForWeek(week) {
+  return "Robinson Electrical Weekly Timecards " + week.weekStart + " to " + week.weekEnd;
+}
+
+function weeklyPackets(rows, week) {
+  var mine = (rows || []).filter(function (row) { return inPayWeek(row.dutyDate, week); });
+  var byPerson = {};
+  mine.forEach(function (row) {
+    if (!byPerson[row.employeeId]) byPerson[row.employeeId] = [];
+    byPerson[row.employeeId].push(row);
+  });
+  var files = Object.keys(byPerson).sort().map(function (employeeId) {
+    return {
+      name: "timecard-" + employeeId + "-" + week.weekStart + ".csv",
+      csv: buildWeeklyCsv(byPerson[employeeId])
+    };
+  });
+  files.push({ name: "timecard-all-" + week.weekStart + "-to-" + week.weekEnd + ".csv", csv: buildWeeklyCsv(mine) });
+  return { subject: subjectForWeek(week), files: files };
+}
+
+function cleanSegment(value) {
+  var text = String(value || "").replace(/\\/g, "/").trim();
+  if (!text || text === "." || text === ".." || text.indexOf("..") !== -1) return { ok: false, reason: "path-traversal" };
+  if (text.indexOf("/") !== -1 || text.indexOf("\0") !== -1) return { ok: false, reason: "path-traversal" };
+  if (BLOCKED_SEGMENT.test(text)) return { ok: false, reason: "accounting-blocked" };
+  return { ok: true, value: text };
+}
+
+function photoStageLabel(stageId) {
+  return PHOTO_STAGES[stageId] || "";
+}
+
+function folderMatchKey(value) {
+  return String(value || "").toLowerCase().replace(/\./g, "").replace(/\bsaint\b/g, "st").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function contractorFolderForClient(client) {
+  var text = String(client || "").replace(/\s+/g, " ").trim();
+  if (!text) return { ok: true, folder: HOMEOWNERS_FOLDER, source: "no-contractor" };
+  if (text.indexOf("..") !== -1 || text.indexOf("/") !== -1 || text.indexOf("\\") !== -1 || text.indexOf("\0") !== -1) {
+    return { ok: false, reason: "path-traversal" };
+  }
+  if (BLOCKED_SEGMENT.test(text)) return { ok: false, reason: "accounting-blocked" };
+  var key = text.toLowerCase();
+  if (key === "homeowner" || key === "home owner") return { ok: true, folder: HOMEOWNERS_FOLDER, source: "homeowner" };
+  if (CLIENT_FOLDER_ALIASES[key]) return { ok: true, folder: CLIENT_FOLDER_ALIASES[key], source: "alias" };
+  for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
+    if (CONTRACTOR_FOLDERS[i].toLowerCase() === key) return { ok: true, folder: CONTRACTOR_FOLDERS[i], source: "exact" };
+  }
+  return { ok: false, reason: "unmatched-contractor", client: text };
+}
+
+function knownContractorFolder(name) {
+  for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
+    if (CONTRACTOR_FOLDERS[i] === name) return true;
+  }
+  return false;
+}
+
+function jobFolderName(address) {
+  var text = String(address || "").replace(/\s+/g, " ").trim();
+  if (!text) return { ok: false, reason: "address-required" };
+  var parts = text.split(",");
+  var cleanedParts = [];
+  for (var i = 0; i < parts.length; i++) {
+    var piece = parts[i].replace(/^\s+|\s+$/g, "");
+    if (piece) cleanedParts.push(piece);
+  }
+  parts = cleanedParts;
+  if (parts.length >= 4 && /^\d{5}(?:-\d{4})?$/.test(parts[parts.length - 1]) && /^[A-Za-z]{2}$/.test(parts[parts.length - 2])) {
+    parts = parts.slice(0, -2).concat(parts[parts.length - 2] + " " + parts[parts.length - 1]);
+  }
+  var name = parts.join(", ");
+  if (parts.length >= 3 && /^[A-Za-z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/.test(parts[parts.length - 1])) {
+    var state = parts[parts.length - 1].slice(0, 2).toUpperCase();
+    var city = parts[parts.length - 2];
+    var street = parts.slice(0, -2).join(", ");
+    name = state === "IL" ? street + ", " + city + " IL" : street + ", " + city;
+  } else if (parts.length >= 2) {
+    var cityState = parts[parts.length - 1].match(/^(.*?)[\s,]+([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?$/);
+    if (cityState && cityState[1].replace(/^\s+|\s+$/g, "")) {
+      var state2 = cityState[2].toUpperCase();
+      var city2 = cityState[1].replace(/^\s+|\s+$/g, "");
+      var street2 = parts.slice(0, -1).join(", ");
+      name = state2 === "IL" ? street2 + ", " + city2 + " IL" : street2 + ", " + city2;
+    }
+  }
+  var cleaned = cleanSegment(name);
+  if (!cleaned.ok) return cleaned;
+  return { ok: true, value: cleaned.value };
+}
+
+function resolveJobFolder(address, existingNames) {
+  var named = jobFolderName(address);
+  if (!named.ok) return named;
+  var key = folderMatchKey(named.value);
+  var hits = [];
+  var names = existingNames || [];
+  for (var i = 0; i < names.length; i++) {
+    if (folderMatchKey(names[i]) === key) hits.push(names[i]);
+  }
+  if (hits.length > 1) return { ok: false, reason: "ambiguous-job-folder", matches: hits };
+  if (hits.length === 1) return { ok: true, value: hits[0], created: false };
+  return { ok: true, value: named.value, created: true };
+}
+
+function decodePhotoPath(path) {
+  var text = String(path || "").replace(/^\s+|\s+$/g, "");
+  if (!text) return { ok: false, reason: "outside-job-photos" };
+  try { text = decodeURIComponent(text); } catch (err) { return { ok: false, reason: "bad-path" }; }
+  text = text.replace(/\\/g, "/");
+  if (text.charAt(0) === "/" || /^[a-z]:/i.test(text) || text.indexOf("..") !== -1 || text.indexOf("//") !== -1) {
+    return { ok: false, reason: "path-traversal" };
+  }
+  var parts = text.split("/");
+  for (var i = 0; i < parts.length; i++) {
+    if (BLOCKED_SEGMENT.test(parts[i])) return { ok: false, reason: "accounting-blocked" };
+  }
+  return { ok: true, path: parts.join("/"), parts: parts };
+}
+
+function legacyFilePath(parts) {
+  if (parts[0] !== LEGACY_JOB_PHOTOS_ROOT || parts.length < 4 || parts.length > 5) return false;
+  for (var i = 1; i < parts.length; i++) {
+    if (!cleanSegment(parts[i]).ok) return false;
+  }
+  return !!photoStageLabel(parts[3]);
+}
+
+function newPhotoPath(parts, withFile) {
+  if (parts.length < JOB_TREE_PARTS.length + 4) return false;
+  for (var i = 0; i < JOB_TREE_PARTS.length; i++) {
+    if (parts[i] !== JOB_TREE_PARTS[i]) return false;
+  }
+  var contractor = parts[JOB_TREE_PARTS.length];
+  var job = parts[JOB_TREE_PARTS.length + 1];
+  var photos = parts[JOB_TREE_PARTS.length + 2];
+  var stage = parts[JOB_TREE_PARTS.length + 3];
+  if (!knownContractorFolder(contractor) || !cleanSegment(job).ok || photos !== PHOTOS_DIR || !photoStageLabel(stage)) return false;
+  if (parts.length === JOB_TREE_PARTS.length + 4) return !withFile;
+  if (parts.length !== JOB_TREE_PARTS.length + 5) return false;
+  var file = cleanSegment(parts[parts.length - 1]);
+  return file.ok && file.value.toLowerCase().slice(-4) === ".jpg";
+}
+
+function assertInsideJobPhotos(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  if (legacyFilePath(decoded.parts) || newPhotoPath(decoded.parts, false)) return { ok: true, path: decoded.path };
+  return { ok: false, reason: "outside-job-photos" };
+}
+
+function assertNewJobPhotoPath(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  if (!newPhotoPath(decoded.parts, true)) return { ok: false, reason: "outside-job-photos" };
+  return { ok: true, path: decoded.path };
+}
+
+function jobPhotoFileName(jobLabel, stageLabel, dateStamp, uniqueId) {
+  var address = String(jobLabel || "Job").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "").slice(0, 60);
+  var id = String(uniqueId || "").replace(/[^a-z0-9]/gi, "").slice(-8) || "photo";
+  return address + " - " + (stageLabel || "Stage") + " - " + (dateStamp || "date-unknown") + " - " + id + ".jpg";
+}
+
+function jobPhotoPath(input) {
+  input = input || {};
+  var mapped = contractorFolderForClient(input.client != null ? input.client : input.contractor);
+  if (!mapped.ok) return mapped;
+  var place = resolveJobFolder(input.jobAddress, input.existingFolders);
+  if (!place.ok) return place;
+  var stage = photoStageLabel(input.stageLabel);
+  if (!stage) return { ok: false, reason: "bad-stage" };
+  var segments = JOB_TREE_PARTS.concat([mapped.folder, place.value, PHOTOS_DIR, stage]);
+  if (input.fileName != null && input.fileName !== "") {
+    var file = cleanSegment(input.fileName);
+    if (!file.ok) return file;
+    if (file.value.toLowerCase().slice(-4) !== ".jpg") return { ok: false, reason: "bad-filename" };
+    segments.push(file.value);
+  }
+  return { ok: true, path: segments.join("/"), folder: mapped.folder, jobFolder: place.value, stage: stage };
+}
+
+function legacyStagePaths(contractor, jobAddress, stageLabel) {
+  var stage = photoStageLabel(stageLabel);
+  if (!stage) return [];
+  var mapped = contractorFolderForClient(contractor);
+  var folder = mapped.ok ? mapped.folder : "";
+  var raw = cleanSegment(jobAddress);
+  var place = jobFolderName(jobAddress);
+  var names = [];
+  function add(contractorName, jobName) {
+    var people = cleanSegment(contractorName);
+    var where = cleanSegment(jobName);
+    if (!people.ok || !where.ok) return;
+    var path = [LEGACY_JOB_PHOTOS_ROOT, people.value, where.value, stage].join("/");
+    if (names.indexOf(path) === -1) names.push(path);
+  }
+  if (raw.ok) {
+    if (folder) add(folder, raw.value);
+    if (contractor && contractor !== folder) add(contractor, raw.value);
+  }
+  if (place.ok && place.value !== (raw.ok ? raw.value : "")) {
+    if (folder) add(folder, place.value);
+    else if (contractor) add(contractor, place.value);
+  }
+  return names;
+}
+
+function graphUrlForPath(path, suffix) {
+  var check = assertInsideJobPhotos(path);
+  if (!check.ok) return check;
+  var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+  return { ok: true, url: "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + (suffix || "") };
+}
+
+function sanitizeMaterial(body, employee) {
+  var items = [];
+  var source = (body && body.items) || (body && body.lines) || [];
+  source.forEach(function (item) {
+    if (!item) return;
+    items.push({ name: String(item.name || "").slice(0, 120), qty: Number(item.qty) || 0, unit: String(item.unit || "ea").slice(0, 20) });
+  });
+  return {
+    listId: String((body && body.listId) || "").slice(0, 80),
+    employeeId: employee.employeeId,
+    employeeName: employee.name,
+    date: String((body && body.date) || "").slice(0, 10),
+    jobId: String((body && body.jobId) || "").slice(0, 80),
+    address: String((body && (body.address || body.jobLabel)) || "").slice(0, 160),
+    customer: String((body && body.customer) || "").slice(0, 120),
+    description: String((body && body.description) || "").slice(0, 500),
+    notes: String((body && body.notes) || "").slice(0, 1000),
+    itemsJson: JSON.stringify(items),
+    savedAt: new Date().toISOString(),
+    listKind: (body && body.listKind) === "trim" ? "trim" : "materials"
+  };
+}
+
+function sanitizeConfirmedEntry(row, employee, confirmedAt) {
+  if (!row || row.confirmationState !== "confirmed" || row.status === "void" || row.status === "suggested") return null;
+  if (!row.start || !row.end || !row.jobId) return null;
+  var onSite = elapsedMinutes(row.start, row.end);
+  var travel = Number(row.travelMinutes) || 0;
+  if (travel < 0) travel = 0;
+  return {
+    employeeId: employee.employeeId,
+    employeeName: employee.name,
+    dutyDate: String(row.dutyDate || "").slice(0, 10),
+    jobId: String(row.jobId).slice(0, 80),
+    jobLabel: String(row.jobLabel || "").slice(0, 160),
+    kind: row.kind === "break" ? "break" : "work",
+    start: row.start,
+    end: row.end,
+    elapsedMinutes: onSite,
+    travelMinutes: row.kind === "break" ? 0 : travel,
+    travelFromJobId: row.kind === "break" ? "" : String(row.travelFromJobId || ""),
+    billableMinutes: row.kind === "break" ? onSite : onSite + travel,
+    confirmedAt: confirmedAt,
+    entryId: String(row.entryId || ""),
+    revision: Number(row.revision) || 1,
+    workNote: String(row.workNote || "").slice(0, 200),
+    confirmationState: "confirmed"
+  };
+}
+
+function jobIdForLabel(label) {
+  var norm = String(label || "").trim().replace(/\s+/g, " ").toLowerCase();
+  if (!norm) return "";
+  var h = 0x811c9dc5;
+  for (var i = 0; i < norm.length; i++) {
+    h ^= norm.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  var hex = (h >>> 0).toString(16);
+  while (hex.length < 8) hex = "0" + hex;
+  return "job_" + hex;
+}
+
+function sanitizeScopeTasks(input, maxLen) {
+  var limit = maxLen > 0 ? maxLen : 240;
+  var lines = Object.prototype.toString.call(input) === "[object Array]" ? input : String(input || "").split(/\r?\n/);
+  var tasks = [];
+  for (var i = 0; i < lines.length; i++) {
+    var text = String(lines[i] == null ? "" : lines[i]).replace(/[ \t]+/g, " ").trim();
+    if (!text) continue;
+    if (isFinancialLine(text)) continue;
+    text = text.replace(/\$\s*\d[\d,]*(?:\.\d+)?/g, "");
+    text = text.replace(/\s{2,}/g, " ").replace(/[\s,;:\-–—]+$/g, "").trim();
+    if (!text || isFinancialLine(text)) continue;
+    tasks.push(text.slice(0, limit));
+  }
+  return tasks;
+}
+
+function isFinancialLine(text) {
+  return /^(sub\s*total|grand\s*total|total|markup|tax|price|unit\s*price|labor\s*rate|labour\s*rate|labor\s*hours|labour\s*hours|margin)\b/i.test(text);
+}
+
+function publicScope(row) {
+  if (!row) return null;
+  var tasks = [];
+  try { tasks = JSON.parse(row.tasksJson || "[]"); } catch (err) { tasks = []; }
+  return {
+    jobId: String(row.jobId || ""),
+    address: String(row.address || ""),
+    tasks: sanitizeScopeTasks(tasks)
+  };
+}
+
+function buildScopeRecord(input, geo) {
+  var address = String((input && input.address) || "").trim().replace(/\s+/g, " ");
+  if (!address) return { ok: false, reason: "address-required" };
+  var tasks = sanitizeScopeTasks((input && (input.tasks || input.text)) || "");
+  if (!tasks.length) return { ok: false, reason: "no-tasks" };
+  var jobId = (input && input.jobId) || jobIdForLabel(address);
+  var lat = geo && isFinite(Number(geo.lat)) ? Number(geo.lat) : "";
+  var lng = geo && isFinite(Number(geo.lng)) ? Number(geo.lng) : "";
+  return {
+    ok: true,
+    record: {
+      jobId: jobId,
+      address: address,
+      lat: lat,
+      lng: lng,
+      contractor: String((input && input.contractor) || "").slice(0, 120),
+      tasksJson: JSON.stringify(tasks),
+      updatedAt: new Date().toISOString()
+    },
+    publicView: { jobId: jobId, address: address, tasks: tasks }
+  };
+}
+
+function scopeDistance(aLat, aLng, bLat, bLng) {
+  var toRad = function (deg) { return deg * Math.PI / 180; };
+  var dLat = toRad(bLat - aLat);
+  var dLng = toRad(bLng - aLng);
+  var lat1 = toRad(aLat);
+  var lat2 = toRad(bLat);
+  var h = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+  return 2 * 6371000 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+function matchScope(rows, query) {
+  query = query || {};
+  if (query.jobId) {
+    for (var i = 0; i < rows.length; i++) {
+      if (rows[i] && rows[i].jobId === query.jobId) return { row: rows[i], reason: "job-id" };
+    }
+    return { row: null, reason: "no-scope" };
+  }
+  var lat = Number(query.lat);
+  var lng = Number(query.lng);
+  var accuracy = Number(query.accuracyMeters);
+  if (!isFinite(lat) || !isFinite(lng)) return { row: null, reason: "no-fix" };
+  if (!isFinite(accuracy) || accuracy > 150) return { row: null, reason: "low-accuracy" };
+  var hits = [];
+  for (var j = 0; j < rows.length; j++) {
+    var row = rows[j];
+    if (!row || !isFinite(Number(row.lat)) || !isFinite(Number(row.lng))) continue;
+    if (scopeDistance(lat, lng, Number(row.lat), Number(row.lng)) + accuracy <= 150) hits.push(row);
+  }
+  if (hits.length === 1) return { row: hits[0], reason: "one-saved-job" };
+  if (hits.length > 1) return { row: null, reason: "ambiguous" };
+  return { row: null, reason: "none-nearby" };
+}
+
+function scopeQuery(req) {
+  var body = (req && req.body) || {};
+  var query = (req && req.query) || {};
+  return {
+    jobId: body.jobId || query.jobId || "",
+    lat: body.lat != null ? body.lat : query.lat,
+    lng: body.lng != null ? body.lng : query.lng,
+    accuracyMeters: body.accuracyMeters != null ? body.accuracyMeters : query.accuracyMeters
+  };
+}
+
+function bodyWithoutMatchFix(body) {
+  if (!body) return body;
+  var copy = {};
+  Object.keys(body).forEach(function (key) {
+    if (key === "lat" || key === "lng" || key === "latitude" || key === "longitude" || key === "accuracyMeters") return;
+    copy[key] = body[key];
+  });
+  return copy;
+}
+
+var THEME_IDS = [
+  "new-year", "mlk", "groundhog", "valentines", "presidents", "st-patricks", "easter",
+  "arbor-day", "earth-day", "mothers-day", "memorial-day", "fathers-day", "juneteenth",
+  "july-4", "labor-day", "columbus", "halloween", "veterans", "thanksgiving", "christmas"
+];
+
+function publicTheme(value) {
+  var raw = String(value == null ? "" : value).trim().toLowerCase();
+  if (!raw || raw === "auto") return "auto";
+  if (raw === "off") return "off";
+  if (raw === "fall" || raw === "winter" || raw === "happy-holidays") return raw;
+  if (raw.indexOf("subtle-") === 0 && THEME_IDS.indexOf(raw.slice(7)) !== -1) return raw;
+  return THEME_IDS.indexOf(raw) === -1 ? "auto" : raw;
+}
+
+function employeePtoPolicy(employee) {
+  var start = String((employee && (employee.ptoStartDate || employee.renewalDate)) || "").trim();
+  var allowance = Number(employee && (employee.ptoAllowanceHours != null ? employee.ptoAllowanceHours : employee.allowanceHours));
+  var holidays = Number(employee && (employee.ptoHolidayHours != null ? employee.ptoHolidayHours : employee.holidayHours));
+  if (!employee || !/^\d{4}-\d{2}-\d{2}$/.test(start) || !isFinite(allowance) || allowance <= 0 || !isFinite(holidays) || holidays < 0) {
+    return { configured: false, allowanceHours: null, holidayHours: null, dayHours: PTO_DAY_HOURS, renewalDate: "", renewalDateSet: false };
+  }
+  return {
+    configured: true,
+    allowanceHours: allowance,
+    holidayHours: holidays,
+    dayHours: PTO_DAY_HOURS,
+    renewalDate: start,
+    renewalDateSet: true,
+    renewalPlaceholder: ""
+  };
+}
+
+function ptoAddDays(dutyDate, days) {
+  var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dutyDate || "");
+  if (!match) return "";
+  var dt = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3] + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function ptoAddYear(dutyDate) {
+  var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dutyDate || "");
+  if (!match) return "";
+  var dt = new Date(Date.UTC(+match[1] + 1, +match[2] - 1, +match[3]));
+  return dt.toISOString().slice(0, 10);
+}
+
+function ptoYearWindow(renewalDate, asOf) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(renewalDate || "") || !/^\d{4}-\d{2}-\d{2}$/.test(asOf || "")) return null;
+  if (asOf < renewalDate) return null;
+  var monthDay = renewalDate.slice(5);
+  var year = +asOf.slice(0, 4);
+  var start = year + "-" + monthDay;
+  if (start > asOf) start = (year - 1) + "-" + monthDay;
+  if (start < renewalDate) start = renewalDate;
+  return { start: start, end: ptoAddYear(start) };
+}
+
+function ptoHoursOk(hours) {
+  var value = Number(hours);
+  if (!isFinite(value) || value < 0.5 || value > PTO_DAY_HOURS) return false;
+  return Math.round(value * 2) === value * 2;
+}
+
+function ptoTitle(employeeName) {
+  if (String(employeeName || "").trim().toLowerCase() === "jarred") return "Jarred's time scheduled off";
+  var name = String(employeeName || "").trim() || "Employee";
+  return name + "'s time scheduled off";
+}
+
+function ptoKind(row) {
+  return row && (row.kind === "holiday" || row.hoursKind === "holiday") ? "holiday" : "vacation";
+}
+
+function ptoEventSpec(employee, date, hours, kind) {
+  var amount = Number(hours);
+  var label = kind === "holiday" ? "holiday hours" : "hours";
+  return {
+    title: ptoTitle(employee && employee.name),
+    date: date,
+    hours: amount,
+    allDay: amount >= PTO_DAY_HOURS,
+    description: amount + " " + label + " scheduled off."
+  };
+}
+
+function ptoNotice(employee, date, hours, kind) {
+  var name = (employee && employee.name) || "Employee";
+  var label = kind === "holiday" ? "holiday hours" : "hours";
+  return {
+    to: PTO_OWNER_EMAIL,
+    subject: ptoTitle(name),
+    body: name + " has time scheduled off on " + date + " (" + hours + " " + label + "). This note stays with Robinson Electrical. Nothing is sent to a customer."
+  };
+}
+
+function ptoBalance(rows, employeeId, policy, asOf) {
+  var rules = policy && policy.configured ? policy : { configured: false };
+  var window = rules.configured ? ptoYearWindow(rules.renewalDate, asOf) : null;
+  if (!rules.configured) {
+    return {
+      configured: false, allowanceHours: null, holidayHours: null, dayHours: PTO_DAY_HOURS,
+      renewalDate: "", renewalDateSet: false, yearStart: "", yearEnd: "",
+      usedHours: null, remainingHours: null, remainingDays: null,
+      holidayUsedHours: null, holidayRemainingHours: null
+    };
+  }
+  var used = null;
+  var holidayUsed = null;
+  if (window) {
+    used = 0;
+    holidayUsed = 0;
+    (rows || []).forEach(function (row) {
+      if (!row || row.employeeId !== employeeId || !ptoUsesBalance(row.status)) return;
+      if (row.date < window.start || row.date >= window.end) return;
+      var hours = Number(row.hours) || 0;
+      if (ptoKind(row) === "holiday") holidayUsed += hours;
+      else used += hours;
+    });
+    used = Math.round(used * 100) / 100;
+    holidayUsed = Math.round(holidayUsed * 100) / 100;
+  }
+  var remaining = used == null ? null : Math.round((rules.allowanceHours - used) * 100) / 100;
+  var holidayRemaining = holidayUsed == null ? null : Math.round((rules.holidayHours - holidayUsed) * 100) / 100;
+  return {
+    configured: true,
+    allowanceHours: rules.allowanceHours,
+    holidayHours: rules.holidayHours,
+    dayHours: PTO_DAY_HOURS,
+    renewalDate: rules.renewalDate,
+    renewalDateSet: rules.renewalDateSet,
+    renewalPlaceholder: rules.renewalPlaceholder,
+    yearStart: window ? window.start : "",
+    yearEnd: window ? window.end : "",
+    usedHours: used,
+    remainingHours: remaining,
+    remainingDays: remaining == null ? null : Math.round((remaining / PTO_DAY_HOURS) * 100) / 100,
+    holidayUsedHours: holidayUsed,
+    holidayRemainingHours: holidayRemaining
+  };
+}
+
+function ptoUsesBalance(status) {
+  return status !== "cancelled" && status !== "pending" && status !== "denied";
+}
+
+function publicPtoStatus(status) {
+  if (status === "pending" || status === "denied" || status === "cancelled" || status === "scheduled") return status;
+  return "scheduled";
+}
+
+function publicPtoRow(row) {
+  return {
+    requestId: row.requestId,
+    date: String(row.date || ""),
+    hours: Number(row.hours) || 0,
+    status: publicPtoStatus(row.status),
+    kind: ptoKind(row),
+    calendarEventId: row.calendarEventId || "",
+    createdAt: row.createdAt || "",
+    cancelledAt: row.cancelledAt || ""
+  };
+}
+
+function publicPtoPending(row) {
+  return {
+    requestId: row.requestId,
+    employeeName: String(row.employeeName || ""),
+    date: String(row.date || ""),
+    hours: Number(row.hours) || 0,
+    kind: ptoKind(row),
+    status: "pending"
+  };
+}
+
+function ptoLeadDays(today, date) {
+  var daysUntil = 0;
+  var cursor = today;
+  while (cursor < date) {
+    daysUntil += 1;
+    cursor = ptoAddDays(cursor, 1);
+    if (daysUntil > 400) break;
+  }
+  return daysUntil;
+}
+
+function buildPtoSchedule(rows, employee, body, today) {
+  body = body || {};
+  var date = String(body.date || "");
+  var hours = Number(body.hours);
+  var requestId = String(body.requestId || "");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, reason: "date-required" };
+  if (date < today) return { ok: false, reason: "past-date" };
+  if (!ptoHoursOk(hours)) return { ok: false, reason: "hours" };
+  if (!requestId) return { ok: false, reason: "request-required" };
+  var mine = (rows || []).filter(function (row) { return row && row.employeeId === employee.employeeId; });
+  for (var i = 0; i < mine.length; i++) {
+    if (mine[i].status !== "cancelled" && mine[i].status !== "denied" && String(mine[i].date) === date && mine[i].requestId !== requestId) {
+      return { ok: false, reason: "already-scheduled" };
+    }
+  }
+  var row = {
+    requestId: requestId,
+    employeeId: employee.employeeId,
+    employeeName: employee.name,
+    date: date,
+    hours: hours,
+    status: "pending",
+    kind: (body && body.kind) === "holiday" ? "holiday" : "vacation",
+    calendarEventId: "",
+    createdAt: new Date().toISOString(),
+    cancelledAt: "",
+    notifiedAt: ""
+  };
+  var next = (rows || []).filter(function (item) { return !item || item.requestId !== requestId; }).concat([row]);
+  return { ok: true, rows: next, row: row };
+}
+
+function buildPtoCancel(rows, employee, requestId, today) {
+  var found = null;
+  var original = null;
+  var next = (rows || []).map(function (row) {
+    if (!row || row.requestId !== requestId) return row;
+    original = row;
+    found = {
+      requestId: row.requestId,
+      employeeId: row.employeeId,
+      employeeName: row.employeeName,
+      date: String(row.date || ""),
+      hours: Number(row.hours) || 0,
+      status: "cancelled",
+      calendarEventId: row.calendarEventId || "",
+      createdAt: row.createdAt || "",
+      cancelledAt: new Date().toISOString(),
+      notifiedAt: row.notifiedAt || ""
+    };
+    return found;
+  });
+  if (!found || original.status === "cancelled") return { ok: false, status: 404, reason: "not-found" };
+  if (found.employeeId !== employee.employeeId) return { ok: false, status: 403, reason: "employee-isolation" };
+  if (original.status === "denied") return { ok: false, status: 400, reason: "denied" };
+  if (found.date < today) return { ok: false, reason: "past-date" };
+  return { ok: true, rows: next, row: found, deleteEventId: original.status === "scheduled" ? (found.calendarEventId || "") : "" };
+}
+
+function ptoRemindersDue(rows, today) {
+  var target = ptoAddDays(today, 14);
+  var due = [];
+  (rows || []).forEach(function (row) {
+    if (!row || row.status !== "scheduled" || row.notifiedAt) return;
+    var date = String(row.date || "");
+    if (date < today) return;
+    if (date === target || date < target) {
+      due.push({
+        requestId: row.requestId,
+        to: PTO_OWNER_EMAIL,
+        subject: ptoTitle(row.employeeName),
+        body: (row.employeeName || "Employee") + " has time scheduled off on " + date + " (" + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "hours") + "). This note stays with Robinson Electrical. Nothing is sent to a customer."
+      });
+    }
+  });
+  return due;
+}
+
+function buildPtoDecision(rows, requestId, decision, today) {
+  if (decision !== "approve" && decision !== "deny") return { ok: false, reason: "decision" };
+  var found = null;
+  var original = null;
+  var next = (rows || []).map(function (row) {
+    if (!row || row.requestId !== requestId) return row;
+    original = row;
+    found = {};
+    Object.keys(row).forEach(function (key) { found[key] = row[key]; });
+    found.status = decision === "approve" ? "scheduled" : "denied";
+    return found;
+  });
+  if (!found) return { ok: false, status: 404, reason: "not-found" };
+  if (original.status !== "pending") return { ok: false, status: 400, reason: "not-pending" };
+  if (decision === "deny") return { ok: true, rows: next, row: found };
+  var employee = { name: found.employeeName };
+  var lead = ptoLeadDays(today, String(found.date || ""));
+  return {
+    ok: true,
+    rows: next,
+    row: found,
+    event: ptoEventSpec(employee, found.date, found.hours, ptoKind(found)),
+    notifyNow: lead < 14,
+    notice: ptoNotice(employee, found.date, found.hours, ptoKind(found))
+  };
+}
+
+function markPtoNotified(rows, requestIds, at) {
+  var wanted = {};
+  (requestIds || []).forEach(function (id) { wanted[id] = true; });
+  return (rows || []).map(function (row) {
+    if (!row || !wanted[row.requestId]) return row;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.notifiedAt = at;
+    return copy;
+  });
+}
+
+/** The owner's price-free scope files: Accounting/Scopes/JR#####.txt. Read only. */
+function assertScopesRead(path) {
+  var text = String(path || "").trim().replace(/\\/g, "/");
+  if (text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
+  if (text !== SCOPES_FOLDER) return { ok: false, reason: "outside-scopes" };
+  return { ok: true, path: text };
+}
+
+var SCOPE_SUFFIX_ = { street: "street", st: "street", drive: "drive", dr: "drive", circle: "circle", cir: "circle", court: "court", ct: "court", lane: "lane", ln: "lane", avenue: "avenue", ave: "avenue", boulevard: "boulevard", blvd: "boulevard", road: "road", rd: "road", place: "place", pl: "place", way: "way", terrace: "terrace", ter: "terrace" };
+
+function scopeWords_(text) {
+  var raw = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (!raw) return [];
+  return raw.split(" ").map(function (word) { return SCOPE_SUFFIX_.hasOwnProperty(word) ? SCOPE_SUFFIX_[word] : word; });
+}
+
+/** One scope file: first line is the JR number, then customer and address, then the Scope of Work. */
+function parseScopeFile(name, text) {
+  var lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+  var header = String(lines[0] || "").trim();
+  var numberMatch = /^\s*(JR\d{3,7})\b/i.exec(header) || /^(JR\d{3,7})/i.exec(String(name || ""));
+  if (!numberMatch) return { ok: false };
+  var start = 1;
+  for (var i = 1; i < lines.length; i++) {
+    if (/^\s*scope of work\s*:?\s*$/i.test(lines[i])) { start = i + 1; break; }
+  }
+  var items = [];
+  var current = null;
+  var prevEnd = true;
+  for (var j = start; j < lines.length; j++) {
+    var line = String(lines[j] || "").replace(/[ \t]+/g, " ").trim();
+    if (!line) { current = null; prevEnd = true; continue; }
+    var bullet = /^[•·*\-]\s+/.test(line);
+    var heading = /^\d+\.\s+\S/.test(line) || (/^[A-Z0-9 &\/,.:()\-]{6,70}$/.test(line) && !/[a-z]/.test(line));
+    var continues = current !== null && !bullet && !heading && (/^[a-z(]/.test(line) || !prevEnd);
+    if (continues) {
+      items[items.length - 1] += " " + line;
+    } else {
+      items.push(line.replace(/^[•·*\-]\s+/, ""));
+      current = true;
+    }
+    prevEnd = /[.:;]$/.test(line);
+  }
+  var after = header.replace(/^\s*JR\d{3,7}\s*[–—-]?\s*/i, "");
+  return { ok: true, number: numberMatch[1].toUpperCase(), headerWords: " " + scopeWords_(after).join(" ") + " ", tasks: items };
+}
+
+function scopeNumbersFor_(jobId, job) {
+  var numbers = [];
+  var texts = [jobId, job && job.address, job && job.jobNumber, job && job.number, job && job.jr];
+  texts.forEach(function (value) {
+    var hit = /JR\d{3,7}/i.exec(String(value || ""));
+    if (hit && numbers.indexOf(hit[0].toUpperCase()) === -1) numbers.push(hit[0].toUpperCase());
+  });
+  return numbers;
+}
+
+/** Fallback when the Scopes sheet has nothing for a job: look in the owner's scope files by JR number, then by street address. One clear match only; never a guess. */
+function scopeFromFiles(query, deps) {
+  var jobId = String((query && query.jobId) || "");
+  if (!jobId || !deps || !deps.listScopeFiles) return { scope: null, reason: "no-scope" };
+  var job = null;
+  try {
+    var jobs = deps.listJobs ? deps.listJobs() : [];
+    for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId) { job = jobs[i]; break; }
+  } catch (err) { job = null; }
+  var listed;
+  try { listed = deps.listScopeFiles(); } catch (err2) { return { scope: null, reason: "no-scope" }; }
+  var parsed = ((listed && listed.files) || []).map(function (file) { return parseScopeFile(file.name, file.text); }).filter(function (item) { return item.ok && item.tasks.length; });
+  var numbers = scopeNumbersFor_(jobId, job);
+  var hits = parsed.filter(function (item) { return numbers.indexOf(item.number) !== -1; });
+  if (!hits.length && job && job.address) {
+    var words = scopeWords_(String(job.address).split(",")[0]);
+    if (words.length >= 3 && /^\d+$/.test(words[0])) {
+      var needle = " " + words.join(" ") + " ";
+      hits = parsed.filter(function (item) { return item.headerWords.indexOf(needle) !== -1; });
+    }
+  }
+  if (hits.length > 1) return { scope: null, reason: "ambiguous" };
+  if (hits.length !== 1) return { scope: null, reason: "no-scope" };
+  var tasks = sanitizeScopeTasks(hits[0].tasks, 700);
+  if (!tasks.length) return { scope: null, reason: "no-scope" };
+  return { scope: { jobId: jobId, address: String((job && job.address) || ""), tasks: tasks }, reason: "scope-file" };
+}
+
+function assertProposalRead(path) {
+  var text = String(path || "").trim().replace(/\\/g, "/");
+  if (text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
+  if (text !== PROPOSAL_FOLDERS[0] && text !== PROPOSAL_FOLDERS[1]) return { ok: false, reason: "outside-proposals" };
+  return { ok: true, path: text };
+}
+
+function normalizePhrase(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "");
+}
+
+function phraseInText(phrase, text) {
+  var needle = normalizePhrase(phrase);
+  if (!needle) return false;
+  var hay = " " + normalizePhrase(text) + " ";
+  return hay.indexOf(" " + needle + " ") !== -1;
+}
+
+function activeJobRows(jobs) {
+  return (jobs || []).filter(function (job) {
+    return job && job.jobId && String(job.address || job.jobLabel || "").trim() && job.status !== "archived";
+  });
+}
+
+function jobAddress(job) {
+  return String((job && (job.address || job.jobLabel)) || "");
+}
+
+/** Full address phrase only. A shorter address that is only a prefix of a longer one loses to that longer one. */
+function matchJobsInText(jobs, text) {
+  var hits = activeJobRows(jobs).filter(function (job) {
+    return phraseInText(jobAddress(job), text);
+  });
+  if (hits.length <= 1) return hits;
+  var ranked = hits.slice().sort(function (a, b) {
+    return normalizePhrase(jobAddress(b)).length - normalizePhrase(jobAddress(a)).length;
+  });
+  var longest = normalizePhrase(jobAddress(ranked[0]));
+  var top = ranked.filter(function (job) { return normalizePhrase(jobAddress(job)).length === longest.length; });
+  if (top.length !== 1) return hits;
+  var contained = hits.every(function (job) { return longest.indexOf(normalizePhrase(jobAddress(job))) !== -1; });
+  return contained ? top : hits;
+}
+
+function materialItems(row) {
+  if (!row) return [];
+  var items = row.items;
+  if (!items) {
+    try { items = JSON.parse(row.itemsJson || "[]"); } catch (err) { items = []; }
+  }
+  if (!items || !items.length) return [];
+  return items.map(function (item) {
+    if (!item) return null;
+    var name = String(item.name || "").slice(0, 120);
+    if (!name) return null;
+    return { name: name, qty: Number(item.qty) || 0, unit: String(item.unit || "ea").slice(0, 20) };
+  }).filter(function (item) { return item; });
+}
+
+function publicMaterial(row) {
+  if (!row) return null;
+  return {
+    listId: String(row.listId || ""),
+    jobId: String(row.jobId || ""),
+    listKind: row.listKind === "trim" ? "trim" : "materials",
+    date: String(row.date || ""),
+    address: String(row.address || ""),
+    customer: String(row.customer || ""),
+    description: String(row.description || ""),
+    notes: String(row.notes || ""),
+    employeeName: String(row.employeeName || ""),
+    savedAt: String(row.savedAt || ""),
+    items: materialItems(row)
+  };
+}
+
+function latestMaterialRows(rows) {
+  var best = {};
+  var order = [];
+  (rows || []).forEach(function (row, index) {
+    if (!row) return;
+    var key = row.listId ? "id:" + row.listId : "row:" + index;
+    if (!best[key]) order.push(key);
+    var prev = best[key];
+    if (!prev || String(row.savedAt || "") >= String(prev.savedAt || "")) best[key] = row;
+  });
+  return order.map(function (key) { return best[key]; });
+}
+
+function latestMaterial(lists, jobId, kind) {
+  var wanted = kind === "trim" ? "trim" : "materials";
+  var rows = latestMaterialRows(lists).filter(function (row) {
+    if (!row || row.jobId !== jobId) return false;
+    var rowKind = row.listKind === "trim" ? "trim" : "materials";
+    return rowKind === wanted;
+  });
+  rows.sort(function (a, b) { return String(b.savedAt || "").localeCompare(String(a.savedAt || "")); });
+  return rows[0] || null;
+}
+
+function publicJobRecord(row) {
+  if (!row) return null;
+  var address = String(row.address || row.jobLabel || "").trim().replace(/\s+/g, " ");
+  return {
+    jobId: String(row.jobId || ""),
+    address: address,
+    jobLabel: address,
+    client: String(row.client || "").slice(0, 120),
+    projectManager: String(row.projectManager || "").slice(0, 120),
+    status: row.status === "archived" ? "archived" : "active"
+  };
+}
+
+function upsertJobRecord(jobs, input, now) {
+  input = input || {};
+  var rows = (jobs || []).slice();
+  var jobId = String(input.jobId || "").trim();
+  var address = String(input.address || "").trim().replace(/\s+/g, " ").slice(0, 160);
+  var client = String(input.client || "").trim().slice(0, 120);
+  var pm = String(input.projectManager != null ? input.projectManager : (input.pm || "")).trim().slice(0, 120);
+  if (jobId) {
+    var found = null;
+    for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].jobId === jobId) found = rows[i];
+    if (!found) return { ok: false, reason: "unknown-job" };
+    if (!address) address = String(found.address || "");
+    var clash = rows.some(function (row) {
+      return row && row.jobId !== jobId && row.status !== "archived" && normalizePhrase(row.address) === normalizePhrase(address);
+    });
+    if (clash) return { ok: false, reason: "duplicate-address" };
+    var updated = {
+      jobId: found.jobId,
+      address: address,
+      client: input.client != null ? client : String(found.client || ""),
+      projectManager: (input.projectManager != null || input.pm != null) ? pm : String(found.projectManager || ""),
+      status: "active",
+      createdAt: found.createdAt || now,
+      updatedAt: now
+    };
+    return {
+      ok: true,
+      jobs: rows.map(function (row) { return row && row.jobId === jobId ? updated : row; }),
+      job: publicJobRecord(updated)
+    };
+  }
+  if (!address) return { ok: false, reason: "address-required" };
+  var id = jobIdForLabel(address);
+  var duplicate = rows.some(function (row) {
+    return row && row.status !== "archived" && (row.jobId === id || normalizePhrase(row.address) === normalizePhrase(address));
+  });
+  if (duplicate) return { ok: false, reason: "duplicate-address" };
+  var prior = null;
+  rows.forEach(function (row) { if (row && row.jobId === id) prior = row; });
+  var created = {
+    jobId: id,
+    address: address,
+    client: client,
+    projectManager: pm,
+    status: "active",
+    createdAt: prior && prior.createdAt ? prior.createdAt : now,
+    updatedAt: now
+  };
+  var next = rows.filter(function (row) { return !row || row.jobId !== id; });
+  next.push(created);
+  return { ok: true, jobs: next, job: publicJobRecord(created) };
+}
+
+function archiveJobRecord(jobs, jobId, now) {
+  var id = String(jobId || "");
+  var found = false;
+  var next = (jobs || []).map(function (row) {
+    if (!row || row.jobId !== id) return row;
+    found = true;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.status = "archived";
+    copy.updatedAt = now;
+    return copy;
+  });
+  if (!found) return { ok: false, reason: "unknown-job" };
+  return { ok: true, jobs: next };
+}
+
+function matchProposalsToJobs(files, jobs) {
+  var byJob = {};
+  var unmatched = [];
+  var ambiguous = [];
+  (files || []).forEach(function (file) {
+    if (!file || !file.name || file.folder) return;
+    var hits = matchJobsInText(jobs, file.name);
+    if (!hits.length) { unmatched.push(file.name); return; }
+    if (hits.length > 1) { ambiguous.push(file.name); return; }
+    var id = hits[0].jobId;
+    if (!byJob[id]) byJob[id] = [];
+    byJob[id].push({ name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") });
+  });
+  return { byJob: byJob, unmatched: unmatched, ambiguous: ambiguous };
+}
+
+function stripJobBlock(text) {
+  var src = String(text || "");
+  var start = src.indexOf(JOB_BLOCK_START);
+  var end = src.indexOf(JOB_BLOCK_END);
+  if (start === -1 || end === -1 || end < start) return src;
+  return (src.slice(0, start) + src.slice(end + JOB_BLOCK_END.length)).replace(/\n{3,}/g, "\n\n");
+}
+
+function eventMatchText(event) {
+  return stripJobBlock(event && event.title) + "\n" + stripJobBlock(event && event.description);
+}
+
+function listKindForEvent(event) {
+  return /\btrim\b/i.test(eventMatchText(event)) ? "trim" : "materials";
+}
+
+function jobBlock(job, kind, material) {
+  var lines = [JOB_BLOCK_START, "Job: " + jobAddress(job)];
+  if (job.client) lines.push("Client: " + job.client);
+  if (job.projectManager) lines.push("Project manager: " + job.projectManager);
+  lines.push("List: " + (kind === "trim" ? "Trim" : "Materials"));
+  if (material && material.description) lines.push("Description: " + String(material.description).slice(0, 200));
+  var items = materialItems(material);
+  if (!items.length) lines.push("No " + (kind === "trim" ? "trim" : "materials") + " list saved for this job.");
+  else items.forEach(function (item) { lines.push(item.name + " \u2014 " + item.qty + " " + item.unit); });
+  lines.push(JOB_BLOCK_END);
+  return lines.join("\n");
+}
+
+function mergeJobBlock(description, block) {
+  var base = stripJobBlock(description).replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").replace(/^\s+|\s+$/g, "");
+  return base ? base + "\n\n" + block : block;
+}
+
+/** Personal events with no job address and no trim tag are left alone.
+ * Trim with no single address, or text that matches two jobs, is flagged and not written. */
+function planCalendarSync(events, jobs, materials) {
+  var updates = [];
+  var flagged = [];
+  var matched = [];
+  (events || []).forEach(function (event) {
+    if (!event || !event.eventId) return;
+    var text = eventMatchText(event);
+    var hits = matchJobsInText(jobs, text);
+    var tagged = /\btrim\b/i.test(text);
+    if (!hits.length && !tagged) return;
+    if (!hits.length) {
+      flagged.push({ eventId: event.eventId, title: String(event.title || ""), start: event.start || "", reason: "unmatched" });
+      return;
+    }
+    if (hits.length > 1) {
+      flagged.push({
+        eventId: event.eventId,
+        title: String(event.title || ""),
+        start: event.start || "",
+        reason: "ambiguous",
+        jobIds: hits.map(function (job) { return job.jobId; })
+      });
+      return;
+    }
+    var job = hits[0];
+    var kind = listKindForEvent(event);
+    var list = latestMaterial(materials, job.jobId, kind);
+    var description = mergeJobBlock(event.description, jobBlock(job, kind, list));
+    if (description !== String(event.description || "")) updates.push({ eventId: event.eventId, description: description });
+    matched.push({
+      eventId: event.eventId,
+      title: String(event.title || ""),
+      start: event.start || "",
+      end: event.end || "",
+      jobId: job.jobId,
+      address: jobAddress(job),
+      client: String(job.client || ""),
+      projectManager: String(job.projectManager || ""),
+      listKind: kind,
+      items: materialItems(list),
+      description: description
+    });
+  });
+  return { updates: updates, flagged: flagged, matched: matched };
+}
+
+function handleRequest(req, deps) {
+  var path = (req && req.path) || "/api/health";
+  if (path.charAt(0) !== "/") path = "/" + path;
+  if (path === "/api/health" || path === "/health" || path === "/api/theme") {
+    var theme = deps && typeof deps.theme === "function" ? publicTheme(deps.theme()) : "auto";
+    if (path === "/api/theme") return { status: 200, theme: theme };
+    return { status: 200, ok: true, photos: !!(deps && deps.graphConfigured && deps.graphConfigured()), email: "not-sent-by-health", timezone: "America/Chicago", theme: theme };
+  }
+  if (path === "/api/scope/upsert") return upsertScopeRequest(req, deps);
+  var employee = findEmployee(deps.employees(), req.token);
+  if (!employee) return { status: 401, error: "unauthenticated" };
+  if (req.body && req.body.employeeId && req.body.employeeId !== employee.employeeId) return { status: 403, error: "employee-isolation" };
+  var forbidden = containsForbidden(path === "/api/scope" ? bodyWithoutMatchFix(req.body) : req.body);
+  if (forbidden.length) return { status: 400, error: "financial-or-location-rejected", keys: forbidden };
+  if (req.method === "DELETE" || req.method === "PATCH" || req.method === "PUT") return { status: 403, error: "employees-cannot-change-photos" };
+
+  if (req.method === "POST" && path === "/api/timecards/confirm") {
+    var confirmedAt = (req.body && req.body.confirmedAt) || new Date().toISOString();
+    var kept = [];
+    ((req.body && req.body.entries) || []).forEach(function (row) {
+      var clean = sanitizeConfirmedEntry(row, employee, confirmedAt);
+      if (clean) kept.push(clean);
+    });
+    deps.saveTimecards(employee.employeeId, req.body.dutyDate, kept);
+    return { status: 202, acknowledged: true, saved: kept.length };
+  }
+
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/timecards") {
+    return { status: 200, entries: rowsForEmployee(deps.listTimecards(), employee.employeeId) };
+  }
+
+  if (req.method === "POST" && path === "/api/materials") {
+    if (req.body && req.body.jobId && !req.body.address) {
+      var wanted = String(req.body.jobId);
+      var shared = latestMaterialRows(deps.listMaterials()).filter(function (row) { return row && row.jobId === wanted; });
+      shared.sort(function (a, b) { return String(b.savedAt || "").localeCompare(String(a.savedAt || "")); });
+      return { status: 200, lists: shared.map(publicMaterial) };
+    }
+    if (!req.body || !req.body.address) return { status: 400, error: "address-required" };
+    var material = sanitizeMaterial(req.body, employee);
+    if (!material.jobId) material.jobId = jobIdForLabel(material.address);
+    deps.saveMaterial(material);
+    return { status: 202, acknowledged: true, listId: material.listId, jobId: material.jobId };
+  }
+
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/materials") {
+    return { status: 200, lists: rowsForEmployee(deps.listMaterials(), employee.employeeId) };
+  }
+
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/scope") {
+    var found = matchScope(deps.listScopes ? deps.listScopes() : [], scopeQuery(req));
+    var shown = publicScope(found.row);
+    var why = found.reason;
+    if (!shown && why === "no-scope") {
+      var fromFile = scopeFromFiles(scopeQuery(req), deps);
+      if (fromFile.scope) return { status: 200, scope: fromFile.scope, reason: "scope-file" };
+      why = fromFile.reason || why;
+    }
+    return { status: 200, scope: shown, reason: why };
+  }
+
+  if (path.indexOf("/api/job-photos") === 0) return handlePhotoRoute(req, deps, employee, path);
+  if ((req.method === "POST" || req.method === "GET") && path === "/api/jobs/locate") return locateJobs(req, deps);
+  if (path.indexOf("/api/jobs") === 0) return handleJobsRoute(req, deps, employee, path);
+  if (path.indexOf("/api/pto") === 0) return handlePtoRoute(req, deps, employee, path);
+  return { status: 404, error: "not-found" };
+}
+
+function calendarReasonFrom(err) {
+  var text = String((err && (err.reason || err.message)) || "");
+  if (text === "calendar-id-missing" || text === "calendar-not-shared" || text === "calendar-not-configured") return text;
+  return "calendar-not-shared";
+}
+
+function ptoRoster(directory, rows, today) {
+  return (directory || []).filter(function (person) { return person && !person.revoked; }).map(function (person) {
+    var policy = employeePtoPolicy(person);
+    var balance = ptoBalance(rows, person.employeeId, policy, today);
+    var days = (rows || []).filter(function (row) {
+      return row && row.employeeId === person.employeeId && row.status !== "cancelled";
+    }).map(function (row) {
+      return { date: String(row.date || ""), hours: Number(row.hours) || 0, status: publicPtoStatus(row.status), kind: ptoKind(row) };
+    });
+    return {
+      employeeId: person.employeeId,
+      name: person.name,
+      configured: !!balance.configured,
+      allowanceHours: balance.allowanceHours,
+      usedHours: balance.usedHours,
+      remainingHours: balance.remainingHours,
+      holidayHours: balance.holidayHours,
+      holidayUsedHours: balance.holidayUsedHours,
+      holidayRemainingHours: balance.holidayRemainingHours,
+      days: days
+    };
+  });
+}
+
+function sundayPtoLines(directory, rows, asOf) {
+  var lines = ["PTO"];
+  var pending = (rows || []).filter(function (row) { return row && row.status === "pending"; });
+  if (!pending.length) lines.push("No requests are waiting for approval.");
+  else pending.forEach(function (row) {
+    lines.push("Pending: " + (row.employeeName || "Employee") + " " + row.date + " " + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "vacation hours") + ".");
+  });
+  var end = addCalendarDays(asOf, 14);
+  var upcoming = (rows || []).filter(function (row) {
+    return row && row.status === "scheduled" && String(row.date || "") >= asOf && String(row.date || "") < end;
+  });
+  if (!upcoming.length) lines.push("No approved days in the next 14 days.");
+  else upcoming.forEach(function (row) {
+    lines.push("Approved: " + (row.employeeName || "Employee") + " " + row.date + " " + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "vacation hours") + ".");
+  });
+  (directory || []).forEach(function (person) {
+    if (!person || person.revoked) return;
+    var balance = ptoBalance(rows, person.employeeId, employeePtoPolicy(person), asOf);
+    if (!balance.configured) {
+      lines.push((person.name || "Employee") + ": PTO is not set up.");
+      return;
+    }
+    lines.push((person.name || "Employee") + ": vacation " + balance.usedHours + " used, " + balance.remainingHours + " left of " + balance.allowanceHours + ". Holiday " + balance.holidayUsedHours + " used, " + balance.holidayRemainingHours + " left of " + balance.holidayHours + ".");
+  });
+  return lines.join("\n");
+}
+
+function handlePtoRoute(req, deps, employee, path) {
+  var today = deps.today ? deps.today() : dutyDateInChicago(new Date());
+  var policy = employeePtoPolicy(employee);
+  var rows = deps.listPto ? deps.listPto() : [];
+  if (!policy.configured && path === "/api/pto/schedule") return { status: 400, error: "pto-not-set" };
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/pto") {
+    var mine = rowsForEmployee(rows, employee.employeeId).map(publicPtoRow);
+    var listed = { status: 200, ok: true, policy: policy, requests: mine, balance: ptoBalance(rows, employee.employeeId, policy, today), canApprove: canApprovePto(employee) };
+    if (listed.canApprove) {
+      listed.pending = rows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
+      listed.roster = ptoRoster(deps.employees ? deps.employees() : [], rows, today);
+    }
+    return listed;
+  }
+  if (req.method === "POST" && (path === "/api/pto/approve" || path === "/api/pto/deny")) {
+    if (!canApprovePto(employee)) return { status: 403, error: "owner-only" };
+    var decision = path === "/api/pto/approve" ? "approve" : "deny";
+    var decided = buildPtoDecision(rows, req.body && req.body.requestId, decision, today);
+    if (!decided.ok) return { status: decided.status || 400, error: decided.reason };
+    var calendarReason = "";
+    if (decision === "approve") {
+      var bookedId = "";
+      if (!deps.createPtoEvent) calendarReason = "calendar-not-configured";
+      else {
+        try { bookedId = deps.createPtoEvent(decided.event) || ""; }
+        catch (err) {
+          bookedId = "";
+          calendarReason = calendarReasonFrom(err);
+        }
+        if (!bookedId && !calendarReason) calendarReason = "calendar-not-shared";
+      }
+      decided.row.calendarEventId = bookedId;
+      if (decided.notifyNow && deps.notifyOwner) {
+        try {
+          deps.notifyOwner(decided.notice);
+          decided.row.notifiedAt = new Date().toISOString();
+        } catch (err) { decided.row.notifiedAt = ""; }
+      }
+    }
+    var decidedRows = decided.rows.map(function (row) { return row.requestId === decided.row.requestId ? decided.row : row; });
+    deps.savePto(decidedRows);
+    var waiting = decidedRows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
+    var approved = { status: 202, acknowledged: true, request: publicPtoRow(decided.row), pending: waiting, calendarSaved: !!(decided.row.calendarEventId) };
+    if (calendarReason) approved.calendarReason = calendarReason;
+    return approved;
+  }
+  if (req.method === "POST" && path === "/api/pto/schedule") {
+    var built = buildPtoSchedule(rows, employee, req.body, today);
+    if (!built.ok) return { status: 400, error: built.reason };
+    var saved = built.rows.map(function (row) { return row.requestId === built.row.requestId ? built.row : row; });
+    deps.savePto(saved);
+    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: ptoBalance(saved, employee.employeeId, policy, today), calendarSaved: false };
+  }
+  if (req.method === "POST" && path === "/api/pto/cancel") {
+    var cancelled = buildPtoCancel(rows, employee, req.body && req.body.requestId, today);
+    if (!cancelled.ok) return { status: cancelled.status || 400, error: cancelled.reason };
+    var cancelReason = "";
+    if (cancelled.deleteEventId && deps.deletePtoEvent) {
+      try { deps.deletePtoEvent(cancelled.deleteEventId); }
+      catch (err) { cancelReason = calendarReasonFrom(err); }
+    }
+    cancelled.row.calendarEventId = "";
+    var after = cancelled.rows.map(function (row) { return row.requestId === cancelled.row.requestId ? cancelled.row : row; });
+    deps.savePto(after);
+    var cancelResult = { status: 202, acknowledged: true, request: publicPtoRow(cancelled.row), policy: policy, balance: ptoBalance(after, employee.employeeId, policy, today), calendarSaved: !cancelReason };
+    if (cancelReason) cancelResult.calendarReason = cancelReason;
+    return cancelResult;
+  }
+  return { status: 404, error: "not-found" };
+}
+
+function handleJobsRoute(req, deps, employee, path) {
+  var crewEdit = deps.jobsCrewEdit && deps.jobsCrewEdit() === true;
+  var jobs = deps.listJobs ? deps.listJobs() : [];
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs") {
+    return {
+      status: 200,
+      jobs: jobs.filter(function (row) { return row && row.status !== "archived"; }).map(publicJobRecord),
+      canEdit: canEditJobs(employee, crewEdit)
+    };
+  }
+  if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive")) {
+    if (!canEditJobs(employee, crewEdit)) return { status: 403, error: "owner-only" };
+    if (!deps.saveJobs) return { status: 500, error: "jobs-not-ready" };
+    var now = new Date().toISOString();
+    if (path === "/api/jobs/archive") {
+      var archived = archiveJobRecord(jobs, req.body && req.body.jobId, now);
+      if (!archived.ok) return { status: 400, error: archived.reason };
+      deps.saveJobs(archived.jobs);
+      return { status: 200, ok: true };
+    }
+    var built = upsertJobRecord(jobs, req.body || {}, now);
+    if (!built.ok) return { status: 400, error: built.reason };
+    deps.saveJobs(built.jobs);
+    return { status: 200, ok: true, job: built.job };
+  }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposals") {
+    var proposalJob = String((req.body && req.body.jobId) || "");
+    if (!proposalJob) return { status: 400, error: "job-required" };
+    if (!deps.listProposalFiles) return { status: 200, files: [], reason: "not-connected" };
+    var listed;
+    try { listed = deps.listProposalFiles(); }
+    catch (err) { return { status: 502, error: "proposals-unavailable" }; }
+    if (listed && listed.ok === false && (!listed.files || !listed.files.length)) {
+      return { status: 200, files: [], reason: listed.reason || "not-connected" };
+    }
+    var files = (listed && listed.files) || [];
+    var matched = matchProposalsToJobs(files, jobs);
+    if (deps.logProposals && (matched.unmatched.length || matched.ambiguous.length)) deps.logProposals(matched);
+    return { status: 200, files: matched.byJob[proposalJob] || [] };
+  }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/schedule") {
+    if (!deps.listJobEvents) return { status: 200, ok: false, reason: "calendar-not-configured", matched: [], flagged: [] };
+    var events;
+    try { events = deps.listJobEvents(); }
+    catch (err) { return { status: 200, ok: false, reason: "calendar-not-shared", matched: [], flagged: [] }; }
+    if (!events || events.ok === false) {
+      return { status: 200, ok: false, reason: (events && events.reason) || "calendar-not-shared", matched: [], flagged: [] };
+    }
+    var plan = planCalendarSync(events.events || [], jobs, deps.listMaterials ? deps.listMaterials() : []);
+    return { status: 200, ok: true, matched: plan.matched, flagged: plan.flagged, updates: plan.updates.length };
+  }
+  return { status: 404, error: "not-found" };
+}
+
+function upsertScopeRequest(req, deps) {
+  var key = req.body && req.body.adminKey;
+  if (!deps.adminKeyOk || !deps.adminKeyOk(key)) return { status: 403, error: "admin-only" };
+  var geo = { lat: req.body && req.body.lat, lng: req.body && req.body.lng };
+  if ((!isFinite(Number(geo.lat)) || !isFinite(Number(geo.lng))) && deps.geocode) geo = deps.geocode(req.body && req.body.address) || {};
+  var built = buildScopeRecord(req.body || {}, geo);
+  if (!built.ok) return { status: 400, error: built.reason };
+  deps.saveScope(built.record);
+  return { status: 200, ok: true, scope: built.publicView };
+}
+
+function assertPhotoListPath(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  var parts = decoded.parts;
+  if (parts[0] === LEGACY_JOB_PHOTOS_ROOT) {
+    if (parts.length > 4) return { ok: false, reason: "outside-job-photos" };
+    for (var i = 1; i < parts.length; i++) {
+      if (!cleanSegment(parts[i]).ok) return { ok: false, reason: "outside-job-photos" };
+    }
+    if (parts.length === 4 && !photoStageLabel(parts[3])) return { ok: false, reason: "bad-stage" };
+    return { ok: true, path: decoded.path };
+  }
+  for (var j = 0; j < parts.length && j < JOB_TREE_PARTS.length; j++) {
+    if (parts[j] !== JOB_TREE_PARTS[j]) return { ok: false, reason: "outside-job-photos" };
+  }
+  if (parts.length < JOB_TREE_PARTS.length || parts.length > JOB_TREE_PARTS.length + 4) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length) return { ok: true, path: decoded.path };
+  if (!knownContractorFolder(parts[JOB_TREE_PARTS.length])) return { ok: false, reason: "unmatched-contractor" };
+  if (parts.length === JOB_TREE_PARTS.length + 1) return { ok: true, path: decoded.path };
+  if (!cleanSegment(parts[JOB_TREE_PARTS.length + 1]).ok) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length + 2) return { ok: true, path: decoded.path };
+  if (parts[JOB_TREE_PARTS.length + 2] !== PHOTOS_DIR) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length + 4 && !photoStageLabel(parts[JOB_TREE_PARTS.length + 3])) return { ok: false, reason: "bad-stage" };
+  return { ok: true, path: decoded.path };
+}
+
+function assertJobPhotosPrefix(path) {
+  return assertPhotoListPath(path);
+}
+
+function graphListChecked(deps, path) {
+  var check = assertJobPhotosPrefix(path);
+  if (!check.ok) return check;
+  return { ok: true, items: deps.graphList(check.path) };
+}
+
+function mergeNamedItems(lists) {
+  var seen = {};
+  var out = [];
+  (lists || []).forEach(function (items) {
+    (items || []).forEach(function (item) {
+      if (!item || !item.name) return;
+      var key = item.id || item.name;
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(item);
+    });
+  });
+  return out;
+}
+
+function folderNamesFrom(listed) {
+  var names = [];
+  ((listed && listed.items) || []).forEach(function (item) {
+    if (item && item.folder && item.name) names.push(item.name);
+  });
+  return names;
+}
+
+function activeJobs(jobs) {
+  return (jobs || []).filter(function (row) {
+    return row && row.status !== "archived" && String(row.address || "").trim();
+  });
+}
+
+function jobsMatchingAddress(jobs, address) {
+  var wanted = folderMatchKey(address);
+  var folder = jobFolderName(address);
+  var folderKey = folder.ok ? folderMatchKey(folder.value) : "";
+  return activeJobs(jobs).filter(function (row) {
+    var named = jobFolderName(row.address);
+    if (folderMatchKey(row.address) === wanted) return true;
+    if (named.ok && folderKey && folderMatchKey(named.value) === folderKey) return true;
+    if (named.ok && folderMatchKey(named.value) === wanted) return true;
+    return false;
+  });
+}
+
+function photoJobFromRequest(req, deps, urlContractor, urlJob) {
+  var jobs = deps.listJobs ? deps.listJobs() : [];
+  var jobId = String((req.body && req.body.jobId) || "");
+  var row = null;
+  if (jobId) {
+    for (var i = 0; i < jobs.length; i++) {
+      if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
+    }
+  }
+  if (!row && urlJob) {
+    var hits = jobsMatchingAddress(jobs, urlJob);
+    if (hits.length === 1) row = hits[0];
+  }
+  return {
+    row: row,
+    client: row ? row.client : urlContractor,
+    address: row ? row.address : urlJob
+  };
+}
+
+function handlePhotoRoute(req, deps, employee, path) {
+  if (!deps.graphConfigured || !deps.graphConfigured()) return { status: 503, error: "not-connected", contractors: [], jobs: [], photos: [] };
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/job-photos/contractors") {
+    var legacyContractors = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT);
+    var treeContractors = graphListChecked(deps, JOB_TREE_ROOT);
+    if (!legacyContractors.ok && !treeContractors.ok) return { status: 403, error: (treeContractors.reason || legacyContractors.reason) };
+    return { status: 200, contractors: mergeNamedItems([treeContractors.items, legacyContractors.items]) };
+  }
+  var jobs = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs$/);
+  if ((req.method === "GET" || req.method === "POST") && jobs) {
+    var contractor = decodeURIComponent(jobs[1]);
+    if (!cleanSegment(contractor).ok) return { status: 403, error: cleanSegment(contractor).reason };
+    var mapped = contractorFolderForClient(contractor);
+    var lists = [];
+    if (mapped.ok) {
+      var treeJobs = graphListChecked(deps, JOB_TREE_ROOT + "/" + mapped.folder);
+      if (treeJobs.ok) lists.push(treeJobs.items);
+    }
+    var legacyJobs = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT + "/" + contractor);
+    if (legacyJobs.ok) lists.push(legacyJobs.items);
+    if (mapped.ok && mapped.folder !== contractor) {
+      var legacyMapped = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT + "/" + mapped.folder);
+      if (legacyMapped.ok) lists.push(legacyMapped.items);
+    }
+    if (!lists.length) return { status: 403, error: mapped.ok ? "outside-job-photos" : mapped.reason };
+    return { status: 200, jobs: mergeNamedItems(lists) };
+  }
+  var photos = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs\/([^/]+)\/stages\/([^/]+)\/photos$/);
+  if ((req.method === "GET" || req.method === "POST") && photos) {
+    var stage = photoStageLabel(decodeURIComponent(photos[3]));
+    if (!stage) return { status: 403, error: "bad-stage" };
+    var urlContractor = decodeURIComponent(photos[1]);
+    var urlJob = decodeURIComponent(photos[2]);
+    var target = photoJobFromRequest(req, deps, urlContractor, urlJob);
+    var mappedFolder = contractorFolderForClient(target.client);
+    var readPaths = [];
+    if (mappedFolder.ok) {
+      var existing = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + mappedFolder.folder));
+      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing });
+      if (placed.ok) readPaths.push(placed.path);
+    }
+    legacyStagePaths(urlContractor, urlJob, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
+    legacyStagePaths(target.client, target.address, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
+    var photoLists = [];
+    var saw = {};
+    for (var p = 0; p < readPaths.length; p++) {
+      if (saw[readPaths[p]]) continue;
+      saw[readPaths[p]] = true;
+      var folderCheck = assertPhotoListPath(readPaths[p]);
+      if (!folderCheck.ok) continue;
+      var listed = graphListChecked(deps, folderCheck.path);
+      if (listed.ok) photoLists.push(listed.items);
+    }
+    if (!photoLists.length) return { status: 403, error: mappedFolder.ok ? "outside-job-photos" : mappedFolder.reason };
+    return { status: 200, photos: mergeNamedItems(photoLists) };
+  }
+  var one = path.match(/^\/api\/job-photos\/photos\/([^/]+)$/);
+  if ((req.method === "GET" || req.method === "POST") && one) {
+    var photoId = decodeURIComponent(one[1]);
+    if (!cleanSegment(photoId).ok) return { status: 403, error: "bad-path" };
+    var size = (req.query && req.query.size) || (req.body && req.body.size) || "thumb";
+    if (size !== "thumb" && size !== "full") return { status: 400, error: "bad-size" };
+    return { status: 200, photo: deps.graphGet(photoId, size) };
+  }
+  var upload = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs\/([^/]+)\/stages\/([^/]+)$/);
+  if (req.method === "POST" && upload) {
+    var stageLabel = photoStageLabel(decodeURIComponent(upload[3]));
+    if (!stageLabel) return { status: 403, error: "bad-stage" };
+    var uploadContractor = decodeURIComponent(upload[1]);
+    var uploadJob = decodeURIComponent(upload[2]);
+    if (!cleanSegment(uploadContractor).ok) return { status: 403, error: cleanSegment(uploadContractor).reason };
+    if (!cleanSegment(uploadJob).ok) return { status: 403, error: cleanSegment(uploadJob).reason };
+    var chosen = photoJobFromRequest(req, deps, uploadContractor, uploadJob);
+    var folderMatch = contractorFolderForClient(chosen.client);
+    if (!folderMatch.ok) return { status: folderMatch.reason === "unmatched-contractor" ? 400 : 403, error: folderMatch.reason, client: folderMatch.client };
+    if (!req.body || !req.body.contentBase64) return { status: 400, error: "empty-file" };
+    var existingFolders = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + folderMatch.folder));
+    var resolved = jobPhotoPath({
+      client: chosen.client,
+      jobAddress: chosen.address,
+      stageLabel: stageLabel,
+      existingFolders: existingFolders
+    });
+    if (!resolved.ok) return { status: resolved.reason === "unmatched-contractor" ? 400 : 403, error: resolved.reason };
+    var fileName = jobPhotoFileName(resolved.jobFolder, stageLabel, (req.body && req.body.dateStamp), (req.body && req.body.uniqueId));
+    var withFile = jobPhotoPath({
+      client: chosen.client,
+      jobAddress: chosen.address,
+      stageLabel: stageLabel,
+      fileName: fileName,
+      existingFolders: existingFolders
+    });
+    var placedCheck = assertNewJobPhotoPath(withFile.ok ? withFile.path : "");
+    if (!placedCheck.ok) return { status: 403, error: placedCheck.reason };
+    var stored;
+    try { stored = deps.graphUpload(placedCheck.path, req.body.contentBase64) || {}; }
+    catch (err) { return { status: 502, error: "upload-failed", detail: String((err && err.message) || err).slice(0, 80) }; }
+    return { status: 202, acknowledged: true, path: placedCheck.path, fileName: fileName, remoteItemId: stored.id || placedCheck.path, uploadedAt: stored.uploadedAt || new Date().toISOString(), employeeId: employee.employeeId, employeeMicrosoftSignIn: false };
+  }
+  return { status: 404, error: "not-found" };
+}
+
+function addressMatchesJobFolder(job, jobFolder) {
+  if (!job || !job.address || !jobFolder) return false;
+  var named = jobFolderName(job.address);
+  var wanted = folderMatchKey(jobFolder);
+  if (folderMatchKey(job.address) === wanted) return true;
+  return !!(named.ok && folderMatchKey(named.value) === wanted);
+}
+
+function matchLegacyPhotoJob(contractorFolder, jobFolder, jobs) {
+  var candidates = activeJobs(jobs).filter(function (row) { return addressMatchesJobFolder(row, jobFolder); });
+  var mapped = contractorFolderForClient(contractorFolder);
+  if (mapped.ok && mapped.source !== "no-contractor") {
+    var same = candidates.filter(function (row) {
+      var clientFolder = contractorFolderForClient(row.client);
+      return clientFolder.ok && clientFolder.folder === mapped.folder;
+    });
+    if (same.length === 1) {
+      var place = jobFolderName(same[0].address);
+      return { ok: true, job: same[0], folder: mapped.folder, jobFolder: place.ok ? place.value : jobFolder };
+    }
+    if (same.length > 1) return { ok: false, reason: "ambiguous", jobIds: same.map(function (row) { return row.jobId; }) };
+    return { ok: false, reason: "unmatched", detail: "no-job-for-contractor" };
+  }
+  if (candidates.length === 1) {
+    var only = contractorFolderForClient(candidates[0].client);
+    if (!only.ok) return { ok: false, reason: "unmatched", detail: "job-client-unmapped", client: candidates[0].client };
+    var onlyPlace = jobFolderName(candidates[0].address);
+    return { ok: true, job: candidates[0], folder: only.folder, jobFolder: onlyPlace.ok ? onlyPlace.value : jobFolder };
+  }
+  if (candidates.length > 1) return { ok: false, reason: "ambiguous", jobIds: candidates.map(function (row) { return row.jobId; }) };
+  return { ok: false, reason: "unmatched" };
+}
+
+function migrationDestination(folder, jobFolder, stage, fileName) {
+  var file = cleanSegment(fileName);
+  if (!file.ok) return file;
+  var segments = JOB_TREE_PARTS.concat([folder, jobFolder, PHOTOS_DIR]);
+  if (stage) {
+    var stageLabel = photoStageLabel(stage);
+    if (!stageLabel) return { ok: false, reason: "unknown-stage", stage: stage };
+    segments.push(stageLabel);
+  }
+  segments.push(file.value);
+  var path = segments.join("/");
+  if (stage) {
+    var check = assertNewJobPhotoPath(path);
+    if (!check.ok) return check;
+    return { ok: true, path: check.path };
+  }
+  var loose = assertPhotoListPath(segments.slice(0, -1).join("/"));
+  if (!loose.ok) return loose;
+  return { ok: true, path: path };
+}
+
+function legacyItemPath(item, fileName) {
+  var parts = [LEGACY_JOB_PHOTOS_ROOT];
+  if (item.contractor) parts.push(item.contractor);
+  if (item.job) parts.push(item.job);
+  if (item.stage) parts.push(item.stage);
+  parts.push(fileName);
+  return parts.join("/");
+}
+
+/** Lists moves. Does not move anything. Unmatched and ambiguous jobs are flagged, not guessed. */
+function planJobPhotoMigration(items, jobs) {
+  var moves = [];
+  var unmatched = [];
+  var ambiguous = [];
+  (items || []).forEach(function (item) {
+    var files = (item && item.files) || [];
+    var names = files.filter(function (file) { return file && !file.folder; }).map(function (file) { return file.name || ""; });
+    if (!item || !item.job) {
+      unmatched.push({ contractor: (item && item.contractor) || "", job: "", reason: "no-job-folder", files: names });
+      return;
+    }
+    var match = matchLegacyPhotoJob(item.contractor, item.job, jobs);
+    if (!match.ok && match.reason === "ambiguous") {
+      ambiguous.push({ contractor: item.contractor, job: item.job, reason: "ambiguous", jobIds: match.jobIds || [], files: names });
+      return;
+    }
+    if (!match.ok) {
+      unmatched.push({ contractor: item.contractor, job: item.job, reason: match.reason || "unmatched", detail: match.detail || "", client: match.client || "", files: names });
+      return;
+    }
+    files.forEach(function (file) {
+      if (!file || file.folder) return;
+      var dest = migrationDestination(match.folder, match.jobFolder, item.stage, file.name);
+      if (!dest.ok) {
+        unmatched.push({ contractor: item.contractor, job: item.job, stage: item.stage || "", reason: dest.reason, files: [file.name || ""] });
+        return;
+      }
+      moves.push({
+        from: legacyItemPath(item, file.name),
+        to: dest.path,
+        jobId: match.job.jobId,
+        itemId: file.id || "",
+        fileName: file.name || ""
+      });
+    });
+  });
+  return { ok: true, dryRun: true, applied: false, moves: moves, unmatched: unmatched, ambiguous: ambiguous };
+}
+
+/** Moves only the planned files, and only when confirm is exactly true. */
+function applyJobPhotoMigration(plan, deps, confirm) {
+  var base = {
+    dryRun: true,
+    applied: false,
+    moves: (plan && plan.moves) || [],
+    unmatched: (plan && plan.unmatched) || [],
+    ambiguous: (plan && plan.ambiguous) || [],
+    moved: [],
+    failed: []
+  };
+  if (confirm !== true) return { ok: false, reason: "confirm-required", dryRun: true, applied: false, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: [], failed: [] };
+  if (!plan || !deps || !deps.graphMove) return { ok: false, reason: "not-ready", dryRun: true, applied: false, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: [], failed: [] };
+  var moved = [];
+  var failed = [];
+  base.moves.forEach(function (move) {
+    var parent = move.to.split("/").slice(0, -1).join("/");
+    try {
+      if (deps.graphEnsureFolder) deps.graphEnsureFolder(parent);
+      var result = deps.graphMove(move) || {};
+      moved.push({ from: move.from, to: move.to, id: result.id || move.itemId || "" });
+    } catch (err) {
+      failed.push({ from: move.from, to: move.to, reason: String((err && err.message) || err).slice(0, 80) });
+    }
+  });
+  return { ok: failed.length === 0, dryRun: false, applied: true, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: moved, failed: failed };
+}
+
+function jobPhotoMigrationLines(result) {
+  var lines = [];
+  var plan = result || {};
+  if (plan.applied) lines.push("APPLIED. Files were moved.");
+  else lines.push("DRY RUN. No files were moved.");
+  if (plan.reason) lines.push("Stopped: " + plan.reason + ".");
+  (plan.moves || []).forEach(function (move) {
+    lines.push("MOVE " + move.from + " -> " + move.to + (move.jobId ? " (" + move.jobId + ")" : ""));
+  });
+  (plan.moved || []).forEach(function (move) {
+    lines.push("MOVED " + move.from + " -> " + move.to);
+  });
+  (plan.failed || []).forEach(function (move) {
+    lines.push("FAILED " + move.from + " -> " + move.to + " (" + move.reason + ")");
+  });
+  (plan.unmatched || []).forEach(function (row) {
+    lines.push("UNMATCHED " + (row.contractor || "(no contractor)") + " / " + (row.job || "(no job folder)") + " — " + (row.detail || row.reason || "unmatched") + (row.files && row.files.length ? " — " + row.files.join(", ") : ""));
+  });
+  (plan.ambiguous || []).forEach(function (row) {
+    lines.push("AMBIGUOUS " + (row.contractor || "") + " / " + (row.job || "") + " — jobs " + (row.jobIds || []).join(", ") + ". Not moved.");
+  });
+  if (!(plan.moves || []).length && !(plan.unmatched || []).length && !(plan.ambiguous || []).length) {
+    lines.push("Nothing under Job Photos to move.");
+  }
+  lines.push("Moves: " + ((plan.moves || []).length) + ". Unmatched: " + ((plan.unmatched || []).length) + ". Ambiguous: " + ((plan.ambiguous || []).length) + ".");
+  return lines;
+}
+
+/** Job addresses to map points, so the phone can suggest a job near where it is.
+ * The phone sends addresses only, never its own position. */
+var LOCATE_LIMIT = 60;
+
+function validPoint(lat, lng) {
+  lat = Number(lat); lng = Number(lng);
+  if (!isFinite(lat) || !isFinite(lng) || (lat === 0 && lng === 0)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  return { latitude: lat, longitude: lng };
+}
+
+function locateJobs(req, deps) {
+  var asked = (req.body && req.body.addresses) || [];
+  if (Object.prototype.toString.call(asked) !== "[object Array]") return { status: 400, error: "addresses-required" };
+  var seen = {};
+  var out = [];
+  (deps.listScopes ? deps.listScopes() : []).forEach(function (row) {
+    var point = row && row.address && validPoint(row.lat, row.lng);
+    if (!point || seen[row.address]) return;
+    seen[row.address] = true;
+    out.push({ address: row.address, latitude: point.latitude, longitude: point.longitude, source: "scope" });
+  });
+  asked.slice(0, LOCATE_LIMIT).forEach(function (raw) {
+    var address = String(raw || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    if (!address || seen[address]) return;
+    seen[address] = true;
+    var geo = deps.geocode ? (deps.geocode(address) || {}) : {};
+    var point = validPoint(geo.lat, geo.lng);
+    if (point) out.push({ address: address, latitude: point.latitude, longitude: point.longitude, source: "geocode" });
+  });
+  return { status: 200, ok: true, jobs: out };
+}

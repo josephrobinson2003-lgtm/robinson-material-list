@@ -1,0 +1,979 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
+import crypto from "node:crypto";
+import { payWeekContaining, reportWeek } from "../../js/chicago-time.js";
+import { jobIdForLabel } from "../../js/ids.js";
+
+function loadLogic() {
+  const code = readFileSync(new URL("../apps-script/Logic.js", import.meta.url), "utf8");
+  const context = {
+    Utilities: {
+      DigestAlgorithm: { SHA_256: "SHA_256" },
+      Charset: { UTF_8: "UTF_8" },
+      computeDigest(_alg, text) {
+        return Array.from(crypto.createHash("sha256").update(String(text), "utf8").digest()).map((byte) => (byte > 127 ? byte - 256 : byte));
+      }
+    }
+  };
+  vm.createContext(context);
+  vm.runInContext(code, context);
+  return context;
+}
+
+const logic = loadLogic();
+
+function memoryDeps(seed) {
+  const data = {
+    employees: seed.employees || [],
+    timecards: seed.timecards || [],
+    materials: seed.materials || [],
+    graphCalls: []
+  };
+  return {
+    data,
+    employees() { return data.employees; },
+    listTimecards() { return data.timecards; },
+    saveTimecards(employeeId, dutyDate, rows) {
+      data.timecards = data.timecards.filter((row) => !(row.employeeId === employeeId && row.dutyDate === dutyDate)).concat(rows);
+    },
+    listMaterials() { return data.materials; },
+    saveMaterial(row) { data.materials.push(row); },
+    graphConfigured() { return !!seed.graph; },
+    graphList(path) { data.graphCalls.push(path); return [{ id: "1", name: "sample" }]; },
+    graphGet(id, size) { data.graphCalls.push(id + ":" + size); return { id, size }; },
+    graphUpload(path, content) {
+      if (content === "FAIL") throw new Error("graph-401");
+      data.graphCalls.push(path); return { ok: true, id: "item-1", uploadedAt: "2026-11-24T14:00:00Z" };
+    }
+  };
+}
+
+test("token hashes do not keep the plaintext token", () => {
+  const added = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456");
+  assert.equal(added.ok, true);
+  assert.equal(JSON.stringify(added.directory).includes("jarred-token-123456"), false);
+  assert.equal(added.directory[0].tokenHash, logic.hashToken("jarred-token-123456"));
+  assert.equal(logic.findEmployee(added.directory, "jarred-token-123456").name, "Jarred");
+  const revoked = logic.revokeEmployee(added.directory, added.employee.employeeId);
+  assert.equal(logic.findEmployee(revoked.directory, "jarred-token-123456"), null);
+  assert.equal(logic.publicEmployees(revoked.directory)[0].tokenHash, undefined);
+});
+
+test("backend week matches the phone Monday-Saturday week", () => {
+  assert.deepEqual(
+    { start: logic.payWeekContaining("2026-11-11").weekStart, end: logic.payWeekContaining("2026-11-11").weekEnd },
+    { start: payWeekContaining("2026-11-11").weekStart, end: payWeekContaining("2026-11-11").weekEnd }
+  );
+  const sunday = logic.reportWeek(new Date("2026-11-15T18:00:00Z"));
+  const phone = reportWeek(new Date("2026-11-15T18:00:00Z"));
+  assert.equal(sunday.weekStart, phone.weekStart);
+  assert.equal(sunday.weekEnd, "2026-11-14");
+  assert.equal(logic.subjectForWeek(sunday), "Robinson Electrical Weekly Timecards 2026-11-09 to 2026-11-14");
+  assert.equal(logic.payWeekContaining("2026-03-11").weekStart, "2026-03-09");
+});
+
+test("weekly csv has hours and travel and no wages or gps", () => {
+  const week = logic.payWeekContaining("2026-11-11");
+  const packets = logic.weeklyPackets([
+    { employeeId: "emp_a", employeeName: "Ada", dutyDate: "2026-11-11", jobId: "job_1", jobLabel: "123 Main", kind: "work", start: "a", end: "b", elapsedMinutes: 60, travelMinutes: 15, travelFromJobId: "job_0", billableMinutes: 75, confirmedAt: "t", entryId: "e", revision: 1, workNote: "" },
+    { employeeId: "emp_b", employeeName: "Bea", dutyDate: "2026-11-12", jobId: "job_2", jobLabel: "45 Oak", kind: "work", start: "a", end: "b", elapsedMinutes: 10, travelMinutes: 0, travelFromJobId: "", billableMinutes: 10, confirmedAt: "t", entryId: "s", revision: 1, workNote: "" },
+    { employeeId: "emp_b", employeeName: "Bea", dutyDate: "2026-11-08", jobId: "job_9", jobLabel: "Sunday", kind: "work", start: "a", end: "b", elapsedMinutes: 10, travelMinutes: 0, travelFromJobId: "", billableMinutes: 10, confirmedAt: "t", entryId: "sun", revision: 1, workNote: "" }
+  ], week);
+  assert.equal(packets.files.length, 3);
+  assert.match(packets.files[2].csv, /travelMinutes/);
+  assert.match(packets.files[2].csv, /123 Main/);
+  assert.equal(packets.files[2].csv.includes("Sunday"), false);
+  assert.equal(packets.files[2].csv.includes("payRate"), false);
+  assert.equal(packets.files[2].csv.includes("latitude"), false);
+  assert.equal(logic.TIMECARD_HEADERS.includes("latitude"), false);
+});
+
+test("confirmed days are isolated and provisional rows are dropped", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: added.directory });
+  const denied = logic.handleRequest({
+    method: "POST",
+    path: "/api/timecards/confirm",
+    token: "ada-token-12345678",
+    body: { employeeId: "someone-else", dutyDate: "2026-11-11", entries: [] }
+  }, deps);
+  assert.equal(denied.status, 403);
+  const saved = logic.handleRequest({
+    method: "POST",
+    path: "/api/timecards/confirm",
+    token: "ada-token-12345678",
+    body: {
+      dutyDate: "2026-11-11",
+      confirmedAt: "2026-11-11T22:00:00Z",
+      entries: [
+        { confirmationState: "confirmed", status: "recorded", jobId: "job_1", jobLabel: "123 Main", kind: "work", start: "2026-11-11T14:00:00Z", end: "2026-11-11T16:00:00Z", travelMinutes: 0, entryId: "e1", revision: 1 },
+        { confirmationState: "provisional", status: "suggested", jobId: "job_2", jobLabel: "Guess", kind: "work", start: "2026-11-11T16:00:00Z", end: "2026-11-11T17:00:00Z", entryId: "e2", revision: 1 }
+      ]
+    }
+  }, deps);
+  assert.equal(saved.saved, 1);
+  assert.equal(deps.data.timecards[0].employeeId, added.employee.employeeId);
+  const other = logic.addEmployeeRecord(added.directory, "Bea", "bea-token-12345678");
+  deps.data.employees = other.directory;
+  deps.data.timecards.push({ employeeId: other.employee.employeeId, dutyDate: "2026-11-11", confirmationState: "confirmed", start: "a", end: "b" });
+  const list = logic.handleRequest({ method: "POST", path: "/api/timecards", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(list.entries.length, 1);
+  assert.equal(list.entries[0].employeeId, added.employee.employeeId);
+  const cleaned = logic.cleanupProvisional(deps.data.timecards.concat([{ confirmationState: "provisional" }]));
+  assert.equal(cleaned.removed >= 1, true);
+  const money = logic.handleRequest({
+    method: "POST",
+    path: "/api/timecards/confirm",
+    token: "ada-token-12345678",
+    body: { dutyDate: "2026-11-12", entries: [], latitude: 1 }
+  }, deps);
+  assert.equal(money.status, 400);
+});
+
+test("material save drops billing rates and photo paths cannot leave Job Photos", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: added.directory, graph: true });
+  const material = logic.handleRequest({
+    method: "POST",
+    path: "/api/materials",
+    token: "ada-token-12345678",
+    body: { listId: "L1", address: "123 Main", labor100: 2, items: [{ name: "Box", qty: 1, unit: "ea" }] }
+  }, deps);
+  assert.equal(material.status, 202);
+  assert.equal(deps.data.materials[0].itemsJson.includes("labor100"), false);
+  assert.equal(deps.data.materials[0].labor100, undefined);
+  const blocked = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/..%2FAccounting/jobs/123/stages/rough-in",
+    token: "ada-token-12345678",
+    body: { dateStamp: "2026-11-11", uniqueId: "abc12345", fileName: "../../Accounting/secret.jpg" }
+  }, deps);
+  assert.equal(blocked.status, 403);
+  assert.equal(deps.data.graphCalls.length, 0);
+  const named = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/BluSky/jobs/123%20Main%20St/stages/rough-in",
+    token: "ada-token-12345678",
+    body: { dateStamp: "2026-11-01", uniqueId: "abc12345", fileName: "../../Accounting/secret.jpg", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(named.status, 202);
+  assert.equal(named.acknowledged, true);
+  assert.equal(named.remoteItemId, "item-1");
+  assert.equal(named.uploadedAt, "2026-11-24T14:00:00Z");
+  const uploadPath = "/api/job-photos/contractors/BluSky/jobs/123%20Main%20St/stages/rough-in";
+  const empty = logic.handleRequest({ method: "POST", path: uploadPath, token: "ada-token-12345678", body: { uniqueId: "x1" } }, deps);
+  assert.equal(empty.status, 400);
+  assert.equal(empty.error, "empty-file");
+  const graphDown = logic.handleRequest({ method: "POST", path: uploadPath, token: "ada-token-12345678", body: { uniqueId: "x2", contentBase64: "FAIL" } }, deps);
+  assert.equal(graphDown.status, 502);
+  assert.equal(graphDown.acknowledged, undefined);
+  assert.equal(named.fileName, "123 Main St - Rough-In - 2026-11-01 - abc12345.jpg");
+  assert.equal(named.path, "Desktop/Robinson Electrical/Jobs/BluSky/123 Main St/Photos/Rough-In/" + named.fileName);
+  assert.equal(deps.data.graphCalls.filter((call) => call === named.path).length, 1);
+  assert.equal(deps.data.graphCalls.includes("Desktop/Robinson Electrical/Jobs/BluSky"), true);
+  const offline = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors",
+    token: "ada-token-12345678",
+    body: {}
+  }, memoryDeps({ employees: added.directory, graph: false }));
+  assert.equal(offline.status, 503);
+  assert.equal(logic.handleRequest({ method: "DELETE", path: "/api/job-photos/photos/1", token: "ada-token-12345678", body: {} }, deps).status, 403);
+});
+
+test("scope tasks lose prices and employees never receive coordinates", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const messy = [
+    "Install receptacles in the kitchen",
+    "Subtotal $1,250.00",
+    "Wire the kitchen $45.00 each",
+    "Total",
+    "Markup 20%",
+    "Tax",
+    "Price: $10",
+    "Labor rate $85/hr",
+    "Labor hours 4",
+    "Mount the panel"
+  ];
+  const tasks = logic.sanitizeScopeTasks(messy);
+  assert.equal(JSON.stringify(tasks), JSON.stringify(["Install receptacles in the kitchen", "Wire the kitchen each", "Mount the panel"]));
+  assert.equal(JSON.stringify(tasks).includes("$"), false);
+  const built = logic.buildScopeRecord({ address: "123 Main St", contractor: "BluSky", tasks: messy }, { lat: 38.63, lng: -90.2 });
+  assert.equal(built.record.jobId, jobIdForLabel("123 Main St"));
+  assert.equal(built.publicView.lat, undefined);
+  assert.equal(JSON.stringify(built.publicView).includes("$"), false);
+  const deps = memoryDeps({ employees: added.directory });
+  deps.adminKeyOk = (key) => key === "admin-secret";
+  deps.geocode = () => ({ lat: 38.63, lng: -90.2 });
+  deps.saveScope = (record) => { deps.data.scopes = [record]; };
+  deps.listScopes = () => deps.data.scopes || [];
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/scope/upsert", token: "ada-token-12345678",
+    body: { address: "123 Main St", tasks: messy }
+  }, deps);
+  assert.equal(denied.status, 403);
+  const saved = logic.handleRequest({
+    method: "POST", path: "/api/scope/upsert", token: "",
+    body: { adminKey: "admin-secret", address: "123 Main St", contractor: "BluSky", tasks: messy.join("\n") }
+  }, deps);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.scope.tasks.length, 3);
+  assert.equal(Object.keys(saved.scope).sort().join(","), "address,jobId,tasks");
+  const lookup = logic.handleRequest({
+    method: "POST", path: "/api/scope", token: "ada-token-12345678",
+    body: { lat: 38.6302, lng: -90.2001, accuracyMeters: 20 }
+  }, deps);
+  assert.equal(lookup.scope.address, "123 Main St");
+  assert.equal(lookup.scope.lat, undefined);
+  assert.equal(JSON.stringify(lookup).includes("38.63"), false);
+  const fuzzy = logic.handleRequest({
+    method: "POST", path: "/api/scope", token: "ada-token-12345678",
+    body: { lat: 38.63, lng: -90.2, accuracyMeters: 400 }
+  }, deps);
+  assert.equal(fuzzy.scope, null);
+  assert.equal(fuzzy.reason, "low-accuracy");
+  const byId = logic.handleRequest({
+    method: "POST", path: "/api/scope", token: "ada-token-12345678",
+    body: { jobId: built.record.jobId }
+  }, deps);
+  assert.equal(byId.scope.jobId, built.record.jobId);
+});
+
+test("theme override is a name, auto, or off and is public", () => {
+  assert.equal(logic.publicTheme(""), "auto");
+  assert.equal(logic.publicTheme("auto"), "auto");
+  assert.equal(logic.publicTheme("off"), "off");
+  assert.equal(logic.publicTheme("Thanksgiving"), "thanksgiving");
+  assert.equal(logic.publicTheme("groundhog"), "groundhog");
+  assert.equal(logic.publicTheme("mothers-day"), "mothers-day");
+  assert.equal(logic.publicTheme("fathers-day"), "fathers-day");
+  assert.equal(logic.publicTheme("arbor-day"), "arbor-day");
+  assert.equal(logic.publicTheme("earth-day"), "earth-day");
+  assert.equal(logic.publicTheme("payroll"), "auto");
+  const deps = memoryDeps({ employees: [] });
+  deps.theme = () => "thanksgiving";
+  const health = logic.handleRequest({ method: "GET", path: "/api/health", body: {} }, deps);
+  assert.equal(health.ok, true);
+  assert.equal(health.theme, "thanksgiving");
+  assert.equal(JSON.stringify(health).includes("payroll"), false);
+  deps.theme = () => "wages";
+  const theme = logic.handleRequest({ method: "GET", path: "/api/theme" }, deps);
+  assert.equal(theme.status, 200);
+  assert.equal(theme.theme, "auto");
+  deps.theme = () => "off";
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/health", body: {} }, deps).theme, "off");
+  assert.equal(logic.publicTheme("fall"), "fall");
+  assert.equal(logic.publicTheme("winter"), "winter");
+  assert.equal(logic.publicTheme("happy-holidays"), "happy-holidays");
+  assert.equal(logic.publicTheme("subtle-easter"), "subtle-easter");
+});
+
+test("pto balance counts scheduled hours and keeps holiday hours separate", () => {
+  const policy = logic.employeePtoPolicy({ ptoStartDate: "2026-01-15", ptoAllowanceHours: 120, ptoHolidayHours: 56 });
+  const rows = [
+    { employeeId: "emp_j", date: "2026-04-02", hours: 8, status: "scheduled" },
+    { employeeId: "emp_j", date: "2026-05-04", hours: 4, status: "scheduled" },
+    { employeeId: "emp_j", date: "2026-04-03", hours: 8, status: "pending" },
+    { employeeId: "emp_j", date: "2026-04-04", hours: 8, status: "denied" },
+    { employeeId: "emp_j", date: "2026-06-01", hours: 8, status: "cancelled" },
+    { employeeId: "emp_j", date: "2025-12-01", hours: 8, status: "scheduled" },
+    { employeeId: "emp_other", date: "2026-04-02", hours: 8, status: "scheduled" }
+  ];
+  const balance = logic.ptoBalance(rows, "emp_j", policy, "2026-06-15");
+  assert.equal(balance.usedHours, 12);
+  assert.equal(balance.remainingHours, 108);
+  assert.equal(balance.remainingDays, 13.5);
+  assert.equal(balance.holidayHours, 56);
+  assert.equal(balance.allowanceHours, 120);
+  assert.equal(balance.renewalDate, "2026-01-15");
+  const blank = logic.employeePtoPolicy({ name: "New" });
+  assert.equal(blank.configured, false);
+  assert.equal(blank.renewalDate, "");
+  assert.equal(logic.ptoBalance([], "emp_new", blank, "2026-11-19").usedHours, null);
+  const jarred = logic.employeePtoPolicy({ ptoStartDate: "2025-10-27", ptoAllowanceHours: 120, ptoHolidayHours: 56 });
+  const other = logic.employeePtoPolicy({ ptoStartDate: "2024-06-01", ptoAllowanceHours: 40, ptoHolidayHours: 8 });
+  assert.equal(other.renewalDate, "2024-06-01");
+  assert.equal(other.allowanceHours, 40);
+  assert.notEqual(other.renewalDate, jarred.renewalDate);
+  const before = logic.ptoBalance([
+    { employeeId: "emp_j", date: "2026-10-26", hours: 8, status: "scheduled" }
+  ], "emp_j", jarred, "2026-10-26");
+  assert.equal(before.yearStart, "2025-10-27");
+  assert.equal(before.usedHours, 8);
+  const rolled = logic.ptoBalance([
+    { employeeId: "emp_j", date: "2026-10-26", hours: 8, status: "scheduled" },
+    { employeeId: "emp_j", date: "2026-10-27", hours: 4, status: "scheduled" }
+  ], "emp_j", jarred, "2026-10-27");
+  assert.equal(rolled.yearStart, "2026-10-27");
+  assert.equal(rolled.yearEnd, "2027-10-27");
+  assert.equal(rolled.usedHours, 4);
+  const stored = logic.persistableEmployee({ employeeId: "emp_j", name: "Jarred", tokenHash: "abc", revoked: false, ptoStartDate: "2025-10-27", ptoAllowanceHours: 120, ptoHolidayHours: 56 });
+  assert.equal(stored.ptoStartDate, "2025-10-27");
+  assert.equal(stored.tokenHash, "abc");
+  assert.equal(logic.persistableEmployee({ employeeId: "emp_n", name: "New", tokenHash: "def", revoked: false }).ptoStartDate, undefined);
+});
+
+test("scheduling and cancelling PTO stays on one employee and writes no wages", () => {
+  const directory = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
+  const both = logic.addEmployeeRecord(directory.directory, "Joe", "joe-token-123456789", { startDate: "2024-06-01", allowanceHours: 40, holidayHours: 8 });
+  const data = { rows: [], events: [], deleted: [], mail: [] };
+  const deps = {
+    employees: () => both.directory,
+    today: () => "2026-03-10",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent: (spec) => { data.events.push(spec); return "evt-" + data.events.length; },
+    deletePtoEvent: (id) => { data.deleted.push(id); },
+    notifyOwner: (notice) => { data.mail.push(notice); }
+  };
+  const scheduled = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_1", date: "2026-04-02", hours: 8 }
+  }, deps);
+  assert.equal(scheduled.acknowledged, true);
+  assert.equal(scheduled.request.status, "pending");
+  assert.equal(scheduled.calendarSaved, false);
+  assert.equal(scheduled.balance.usedHours, 0);
+  assert.equal(data.events.length, 0);
+  assert.equal(data.mail.length, 0);
+  const soon = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_2", date: "2026-03-12", hours: 4 }
+  }, deps);
+  assert.equal(soon.acknowledged, true);
+  assert.equal(soon.request.status, "pending");
+  assert.equal(data.events.length, 0);
+  assert.equal(data.mail.length, 0);
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "joe-token-123456789", body: {} }, deps);
+  assert.equal(listed.requests.length, 0);
+  assert.equal(listed.canApprove, false);
+  assert.equal(listed.pending, undefined);
+  const crewDecision = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "jarred-token-123456", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(crewDecision.status, 403);
+  assert.equal(crewDecision.error, "owner-only");
+  assert.equal(data.events.length, 0);
+  both.directory.find((row) => row.name === "Joe").role = "owner";
+  const jarred = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(jarred.requests.length, 2);
+  assert.equal(jarred.balance.usedHours, 0);
+  assert.equal(jarred.canApprove, false);
+  const approvedFar = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(approvedFar.acknowledged, true);
+  assert.equal(approvedFar.request.status, "scheduled");
+  assert.equal(approvedFar.calendarSaved, true);
+  assert.equal(data.events[0].title, "Jarred's time scheduled off");
+  assert.equal(data.events[0].allDay, true);
+  assert.equal(JSON.stringify(data.events[0]).includes("wage"), false);
+  assert.equal(JSON.stringify(data.events[0]).includes("$"), false);
+  assert.equal(data.mail.length, 0);
+  const approvedSoon = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_2" }
+  }, deps);
+  assert.equal(approvedSoon.request.status, "scheduled");
+  assert.equal(data.events[1].allDay, false);
+  assert.equal(data.mail.length, 1);
+  assert.equal(data.mail[0].to, "RobinsonElectricalLlc@gmail.com");
+  assert.equal(data.mail[0].subject, "Jarred's time scheduled off");
+  assert.equal(JSON.stringify(data.mail[0]).includes("wage"), false);
+  const booked = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(booked.balance.usedHours, 12);
+  const blocked = logic.handleRequest({
+    method: "POST", path: "/api/pto/cancel", token: "joe-token-123456789", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.error, "employee-isolation");
+  assert.equal(data.rows.filter((row) => row.requestId === "pto_1" && row.status !== "cancelled").length, 1);
+  const joeList = logic.handleRequest({ method: "POST", path: "/api/pto", token: "joe-token-123456789", body: {} }, deps);
+  assert.equal(joeList.balance.allowanceHours, 40);
+  assert.equal(joeList.balance.renewalDate, "2024-06-01");
+  assert.equal(joeList.balance.usedHours, 0);
+  assert.equal(joeList.canApprove, true);
+  const mismatch = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_x", date: "2026-05-01", hours: 8, employeeId: "someone-else" }
+  }, deps);
+  assert.equal(mismatch.status, 403);
+  const cancelled = logic.handleRequest({
+    method: "POST", path: "/api/pto/cancel", token: "jarred-token-123456", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(cancelled.acknowledged, true);
+  assert.deepEqual(data.deleted, ["evt-1"]);
+  const past = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_3", date: "2026-03-01", hours: 8 }
+  }, deps);
+  assert.equal(past.status, 400);
+  const joeDay = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "joe-token-123456789",
+    body: { requestId: "pto_joe", date: "2026-04-03", hours: 8 }
+  }, deps);
+  assert.equal(joeDay.acknowledged, true);
+  assert.equal(joeDay.request.status, "pending");
+  const joeApproved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_joe" }
+  }, deps);
+  assert.equal(joeApproved.request.status, "scheduled");
+  assert.equal(data.events[data.events.length - 1].title, "Joe's time scheduled off");
+});
+
+test("denying PTO does not book the day, and rows already scheduled stay approved", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 120, holidayHours: 56 });
+  const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");
+  const data = { rows: [
+    { requestId: "old", employeeId: owner.employeeId, employeeName: "Ada", date: "2026-05-01", hours: 8, status: "scheduled", calendarEventId: "evt-old", notifiedAt: "2026-04-01T00:00:00Z" }
+  ], events: [], mail: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2026-04-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent: (spec) => { data.events.push(spec); return "evt-new"; },
+    notifyOwner: (notice) => { data.mail.push(notice); },
+    jobsCrewEdit: () => true
+  };
+  const asked = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "new", date: "2026-04-08", hours: 8 }
+  }, deps);
+  assert.equal(asked.request.status, "pending");
+  assert.equal(data.events.length, 0);
+  const crew = logic.addEmployeeRecord(owner.directory, "Bea", "bea-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 0 });
+  deps.employees = () => crew.directory;
+  const crewDeny = logic.handleRequest({
+    method: "POST", path: "/api/pto/deny", token: "bea-token-12345678", body: { requestId: "new" }
+  }, deps);
+  assert.equal(crewDeny.status, 403);
+  assert.equal(crewDeny.error, "owner-only");
+  deps.employees = () => owner.directory;
+  const queue = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(queue.canApprove, true);
+  assert.equal(queue.pending.length, 1);
+  assert.equal(queue.pending[0].employeeName, "Ada");
+  assert.equal(queue.balance.usedHours, 8);
+  const again = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "ada-token-12345678", body: { requestId: "old" }
+  }, deps);
+  assert.equal(again.status, 400);
+  assert.equal(again.error, "not-pending");
+  assert.equal(data.events.length, 0);
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/pto/deny", token: "ada-token-12345678", body: { requestId: "new" }
+  }, deps);
+  assert.equal(denied.request.status, "denied");
+  assert.equal(denied.calendarSaved, false);
+  assert.equal(denied.pending.length, 0);
+  assert.equal(data.events.length, 0);
+  const after = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(after.balance.usedHours, 8);
+  assert.equal(after.balance.holidayHours, 56);
+  assert.equal(after.balance.allowanceHours, 120);
+  const retry = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "retry", date: "2026-04-08", hours: 4 }
+  }, deps);
+  assert.equal(retry.acknowledged, true);
+  const due = logic.ptoRemindersDue(data.rows, "2026-04-01");
+  assert.equal(due.some((item) => item.requestId === "retry"), false);
+  assert.equal(due.some((item) => item.requestId === "old"), false);
+});
+
+test("holiday hours stay out of vacation, and a missed calendar is reported", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 16 });
+  const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");
+  const data = { rows: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2026-04-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent() {
+      const err = new Error("calendar-not-shared");
+      err.reason = "calendar-not-shared";
+      throw err;
+    }
+  };
+  const asked = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "h1", date: "2026-04-10", hours: 8, kind: "holiday" }
+  }, deps);
+  assert.equal(asked.request.kind, "holiday");
+  assert.equal(asked.balance.usedHours, 0);
+  assert.equal(asked.balance.holidayUsedHours, 0);
+  const approved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "ada-token-12345678", body: { requestId: "h1" }
+  }, deps);
+  assert.equal(approved.request.status, "scheduled");
+  assert.equal(approved.calendarSaved, false);
+  assert.equal(approved.calendarReason, "calendar-not-shared");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(listed.balance.usedHours, 0);
+  assert.equal(listed.balance.holidayUsedHours, 8);
+  assert.equal(listed.balance.holidayRemainingHours, 8);
+  assert.equal(listed.roster.length, 1);
+  assert.equal(listed.roster[0].name, "Ada");
+  const crew = logic.addEmployeeRecord(owner.directory, "Bea", "bea-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 0 });
+  deps.employees = () => crew.directory;
+  const bea = logic.handleRequest({ method: "POST", path: "/api/pto", token: "bea-token-12345678", body: {} }, deps);
+  assert.equal(bea.roster, undefined);
+  assert.equal(bea.canApprove, false);
+  assert.equal(bea.requests.length, 0);
+  const text = logic.sundayPtoLines(crew.directory, data.rows, "2026-04-01");
+  assert.match(text, /Approved: Ada 2026-04-10 8 holiday hours/);
+  assert.match(text, /Holiday 8 used, 8 left of 16/);
+  assert.equal(text.includes("wage"), false);
+  assert.equal(text.includes("$"), false);
+  const missing = new Error("calendar-id-missing");
+  assert.equal(logic.calendarReasonFrom(missing), "calendar-id-missing");
+});
+
+test("a revoked or unknown token is rejected on every employee endpoint and PTO rows stay", () => {
+  const added = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
+  const revoked = logic.revokeEmployee(added.directory, added.employee.employeeId);
+  const rows = [{ requestId: "keep", employeeId: added.employee.employeeId, employeeName: "Jarred", date: "2026-12-01", hours: 8, status: "scheduled" }];
+  const deps = {
+    employees: () => revoked.directory,
+    today: () => "2026-11-19",
+    listTimecards: () => [],
+    listMaterials: () => [],
+    listPto: () => rows,
+    savePto: () => { throw new Error("should-not-save"); },
+    graphConfigured: () => true,
+    graphList: () => []
+  };
+  for (const path of ["/api/timecards", "/api/timecards/confirm", "/api/materials", "/api/job-photos/contractors", "/api/pto", "/api/pto/schedule", "/api/pto/cancel", "/api/pto/approve", "/api/pto/deny", "/api/scope", "/api/jobs", "/api/jobs/upsert", "/api/jobs/archive", "/api/jobs/proposals", "/api/jobs/schedule"]) {
+    const denied = logic.handleRequest({ method: "POST", path, token: "jarred-token-123456", body: { requestId: "keep" } }, deps);
+    assert.equal(denied.status, 401, path);
+    assert.equal(denied.error, "unauthenticated", path);
+  }
+  const unknown = logic.handleRequest({ method: "POST", path: "/api/pto", token: "missing-token-123456", body: {} }, deps);
+  assert.equal(unknown.status, 401);
+  assert.equal(rows[0].status, "scheduled");
+  const unnamed = logic.addEmployeeRecord([], "Sam", "sam-token-1234567890");
+  assert.equal(logic.employeePtoPolicy(unnamed.directory[0]).configured, false);
+  assert.equal(logic.employeePtoPolicy(unnamed.directory[0]).renewalDate, "");
+});
+
+test("admin log lines show a new token once and never a token hash", () => {
+  const lines = logic.adminResultLines("addJarred", {
+    ok: true,
+    name: "Jarred",
+    employeeId: "emp_j",
+    token: "plain-token-once",
+    ptoStartDate: "2025-10-27",
+    allowanceHours: 120,
+    holidayHours: 56
+  }, "https://script.google.com/macros/s/abc/exec");
+  const text = lines.join("\n");
+  assert.match(text, /NEW TOKEN for Jarred \(copy now, shown only once\): plain-token-once/);
+  assert.match(text, /Web app address: https:\/\/script\.google\.com\/macros\/s\/abc\/exec/);
+  assert.equal(text.includes("tokenHash"), false);
+  const listed = logic.adminResultLines("showPtoPolicy", [
+    { name: "Jarred", employeeId: "emp_j", revoked: false, ptoStartDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 },
+    { name: "Sam", employeeId: "emp_s", revoked: false, configured: false, ptoStartDate: "", allowanceHours: null, holidayHours: null }
+  ], "");
+  assert.match(listed.join("\n"), /Jarred  id emp_j  PTO starts 2025-10-27/);
+  assert.match(listed.join("\n"), /Sam  id emp_s  PTO not set up/);
+  assert.equal(listed.join("\n").includes("tokenHash"), false);
+  const missing = logic.adminResultLines("adminAddNewEmployee", { ok: false, reason: "fill in NEW_EMPLOYEE_NAME at the top of Code.js" }, "");
+  assert.match(missing[0], /NEW_EMPLOYEE_NAME/);
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-123456789", { startDate: "2024-06-01", allowanceHours: 40, holidayHours: 8 });
+  const revoked = logic.revokeEmployee(added.directory, "Ada");
+  assert.equal(revoked.ok, true);
+  assert.equal(revoked.directory[0].revoked, true);
+  assert.equal(revoked.directory[0].ptoStartDate, "2024-06-01");
+  assert.equal(logic.findEmployee(revoked.directory, "ada-token-123456789"), null);
+});
+
+test("admin log never hands out the /dev test address as the phone server", () => {
+  const lines = logic.adminResultLines("addJarred", { token: "t".repeat(20), name: "Jarred", employeeId: "emp_x" }, "https://script.google.com/macros/s/ABC/dev");
+  assert.equal(lines.some((line) => /macros\/s\/ABC\/dev/.test(line)), false);
+  assert.equal(lines.some((line) => /\/exec address/.test(line)), true);
+});
+
+test("job addresses are geocoded for phone suggestions without the phone sending its position", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: added.directory });
+  const asked = [];
+  deps.geocode = (address) => { asked.push(address); return address === "1509 Mautenne Dr" ? { lat: 38.5951, lng: -90.5462 } : { lat: "", lng: "" }; };
+  deps.listScopes = () => [{ address: "7500 Amherst", lat: 38.66, lng: -90.33 }, { address: "No Fix", lat: "", lng: "" }];
+  const res = logic.handleRequest({ method: "POST", path: "/api/jobs/locate", token: "ada-token-12345678", body: { addresses: ["1509 Mautenne Dr", "Nowhere", "7500 Amherst", "1509 Mautenne Dr"] } }, deps);
+  assert.equal(res.status, 200);
+  assert.equal(JSON.stringify(res.jobs.map((j) => j.address).sort()), JSON.stringify(["1509 Mautenne Dr", "7500 Amherst"]));
+  assert.deepEqual(asked, ["1509 Mautenne Dr", "Nowhere"]);
+  const withPosition = logic.handleRequest({ method: "POST", path: "/api/jobs/locate", token: "ada-token-12345678", body: { addresses: [], lat: 38 } }, deps);
+  assert.equal(withPosition.status, 400);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/locate", token: "nope-nope-nope-nope", body: { addresses: [] } }, deps).status, 401);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/locate", token: "ada-token-12345678", body: { addresses: "x" } }, deps).status, 400);
+});
+
+test("material lists keep listId and jobId and a trim list is separate", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const bea = logic.addEmployeeRecord(ada.directory, "Bea", "bea-token-12345678");
+  const deps = memoryDeps({ employees: bea.directory });
+  const jobId = logic.jobIdForLabel("123 Main St");
+  const first = logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "L1", jobId, address: "123 Main St", listKind: "materials", items: [{ name: "Box", qty: 2, unit: "ea" }] }
+  }, deps);
+  assert.equal(first.status, 202);
+  assert.equal(first.listId, "L1");
+  assert.equal(first.jobId, jobId);
+  logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "L1", jobId, address: "123 Main St", listKind: "materials", items: [{ name: "Box", qty: 9, unit: "ea" }] }
+  }, deps);
+  logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "L2", jobId, address: "123 Main St", listKind: "trim", items: [{ name: "Plate", qty: 4, unit: "ea" }] }
+  }, deps);
+  const seen = logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "bea-token-12345678",
+    body: { jobId }
+  }, deps);
+  assert.equal(seen.status, 200);
+  assert.equal(seen.lists.length, 2);
+  const materials = seen.lists.find((row) => row.listKind === "materials");
+  const trim = seen.lists.find((row) => row.listKind === "trim");
+  assert.equal(materials.items[0].qty, 9);
+  assert.equal(trim.items[0].name, "Plate");
+  assert.equal(JSON.stringify(seen).includes("labor100"), false);
+  assert.equal(logic.latestMaterial(deps.data.materials, jobId, "trim").listId, "L2");
+  const own = logic.handleRequest({ method: "GET", path: "/api/materials", token: "bea-token-12345678", body: {} }, deps);
+  assert.equal(own.lists.length, 0);
+});
+
+test("only an owner or admin can edit the shared job list", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const joe = logic.assignEmployeeRole(ada.directory, "Ada", "owner");
+  assert.equal(joe.ok, true);
+  assert.equal(joe.directory[0].role, "owner");
+  const crew = logic.assignEmployeeRole(joe.directory, "Ada", "crew");
+  assert.equal(crew.directory[0].role, undefined);
+  const restored = logic.assignEmployeeRole(crew.directory, "Ada", "owner");
+  const deps = memoryDeps({ employees: restored.directory });
+  deps.listJobs = () => deps.data.jobs || [];
+  deps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  deps.jobsCrewEdit = () => false;
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "123 Main St", client: "BluSky" }
+  }, memoryDeps({ employees: ada.directory }));
+  assert.equal(denied.status, 403);
+  assert.equal(denied.error, "owner-only");
+  const created = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "123 Main St", client: "BluSky", projectManager: "Sam" }
+  }, deps);
+  assert.equal(created.status, 200);
+  const jobId = created.job.jobId;
+  assert.equal(jobId, logic.jobIdForLabel("123 Main St"));
+  assert.equal(created.job.projectManager, "Sam");
+  const renamed = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { jobId, address: "123 Main Street", client: "BluSky", projectManager: "Sam" }
+  }, deps);
+  assert.equal(renamed.job.jobId, jobId);
+  assert.notEqual(jobId, logic.jobIdForLabel("123 Main Street"));
+  const listed = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(listed.canEdit, true);
+  assert.equal(listed.jobs.length, 1);
+  assert.equal(listed.jobs[0].address, "123 Main Street");
+  const dup = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "123 Main Street", client: "Other" }
+  }, deps);
+  assert.equal(dup.status, 400);
+  assert.equal(dup.error, "duplicate-address");
+  const archived = logic.handleRequest({
+    method: "POST", path: "/api/jobs/archive", token: "ada-token-12345678", body: { jobId }
+  }, deps);
+  assert.equal(archived.ok, true);
+  const after = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(after.jobs.length, 0);
+  const crewDeps = memoryDeps({ employees: ada.directory });
+  crewDeps.listJobs = () => crewDeps.data.jobs || [];
+  crewDeps.saveJobs = (rows) => { crewDeps.data.jobs = rows; };
+  crewDeps.jobsCrewEdit = () => true;
+  const allowed = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "45 Oak Ave", client: "Horn Restoration" }
+  }, crewDeps);
+  assert.equal(allowed.status, 200);
+  const money = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "9 Pine", latitude: 1 }
+  }, deps);
+  assert.equal(money.status, 400);
+});
+
+test("proposal files match only the address in the file name and accounting stays blocked", () => {
+  assert.equal(logic.assertProposalRead("Desktop/Robinson Electrical/Accounting/.Proposals").ok, true);
+  assert.equal(logic.assertProposalRead("Desktop/Robinson Electrical/Accounting/.Proposals/Job Proposals").ok, true);
+  for (const blocked of [
+    "Desktop/Robinson Electrical/Accounting",
+    "Desktop/Robinson Electrical/Accounting/Bids",
+    "Desktop/Robinson Electrical/Accounting/Invoices",
+    "Desktop/Robinson Electrical/Accounting/.Proposals/../Bids",
+    "Desktop/Robinson Electrical/Accounting/.Proposals/secret.pdf",
+    "Job Photos/BluSky/123 Main St/Rough-In"
+  ]) {
+    assert.equal(logic.assertProposalRead(blocked).ok, false, blocked);
+  }
+  assert.equal(logic.assertInsideJobPhotos("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
+  assert.equal(logic.graphUrlForPath("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
+  const jobs = [
+    { jobId: "job_main", address: "123 Main St", status: "active" },
+    { jobId: "job_oak", address: "45 Oak Ave", status: "active" },
+    { jobId: "job_short", address: "10 Oak", status: "active" },
+    { jobId: "job_long", address: "10 Oak St", status: "active" }
+  ];
+  const files = [
+    { name: "Proposal 123 Main St.pdf", webUrl: "https://onedrive.example/123", id: "f1" },
+    { name: "1042.pdf", webUrl: "https://onedrive.example/1042", id: "f2" },
+    { name: "123 Main St and 45 Oak Ave.pdf", id: "f3" },
+    { name: "10 Oak St panel.pdf", id: "f4" },
+    { name: "Notes 123 Main Street.pdf", id: "f5" }
+  ];
+  const matched = logic.matchProposalsToJobs(files, jobs);
+  assert.equal(matched.byJob.job_main.length, 1);
+  assert.equal(matched.byJob.job_main[0].name, "Proposal 123 Main St.pdf");
+  assert.equal(matched.byJob.job_main[0].webUrl, "https://onedrive.example/123");
+  assert.equal(matched.unmatched.includes("1042.pdf"), true);
+  assert.equal(matched.unmatched.includes("Notes 123 Main Street.pdf"), true);
+  assert.equal(matched.ambiguous.includes("123 Main St and 45 Oak Ave.pdf"), true);
+  assert.equal(matched.byJob.job_oak, undefined);
+  assert.equal(matched.byJob.job_long.length, 1);
+  assert.equal(matched.byJob.job_long[0].name, "10 Oak St panel.pdf");
+  assert.equal(matched.byJob.job_short, undefined);
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const logged = [];
+  const deps = memoryDeps({ employees: ada.directory });
+  deps.listJobs = () => jobs;
+  deps.listProposalFiles = () => ({ ok: true, files });
+  deps.logProposals = (note) => logged.push(note);
+  const res = logic.handleRequest({
+    method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_main" }
+  }, deps);
+  assert.equal(res.files.length, 1);
+  assert.equal(JSON.stringify(res).includes("1042.pdf"), false);
+  assert.equal(JSON.stringify(res).includes("45 Oak Ave.pdf"), false);
+  assert.equal(logged.length, 1);
+  const missing = logic.handleRequest({
+    method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_main" }
+  }, memoryDeps({ employees: ada.directory }));
+  assert.equal(missing.files.length, 0);
+  assert.equal(missing.reason, "not-connected");
+});
+
+test("calendar sync uses the trim list only when the event says trim and never guesses", () => {
+  const jobs = [
+    { jobId: "job_main", address: "123 Main St", client: "BluSky", projectManager: "Sam", status: "active" },
+    { jobId: "job_oak", address: "45 Oak Ave", status: "active" }
+  ];
+  const materials = [
+    { listId: "L1", jobId: "job_main", listKind: "materials", savedAt: "2026-12-01T00:00:00Z", itemsJson: JSON.stringify([{ name: "Box", qty: 2, unit: "ea" }]) },
+    { listId: "L2", jobId: "job_main", listKind: "trim", savedAt: "2026-12-02T00:00:00Z", description: "Devices", itemsJson: JSON.stringify([{ name: "Plate", qty: 4, unit: "ea" }]) }
+  ];
+  const events = [
+    { eventId: "e1", title: "Trim at 123 Main St", description: "Bring a ladder", start: "2026-12-10T15:00:00Z" },
+    { eventId: "e2", title: "123 Main St panel", description: "", start: "2026-12-11T15:00:00Z" },
+    { eventId: "e3", title: "Trim tomorrow", description: "", start: "2026-12-12T15:00:00Z" },
+    { eventId: "e4", title: "123 Main St and 45 Oak Ave", description: "", start: "2026-12-13T15:00:00Z" },
+    { eventId: "e5", title: "Dentist", description: "personal", start: "2026-12-14T15:00:00Z" }
+  ];
+  const plan = logic.planCalendarSync(events, jobs, materials);
+  assert.equal(plan.updates.length, 2);
+  const trim = plan.matched.find((row) => row.eventId === "e1");
+  const rough = plan.matched.find((row) => row.eventId === "e2");
+  assert.equal(trim.listKind, "trim");
+  assert.equal(trim.items[0].name, "Plate");
+  assert.match(trim.description, /List: Trim/);
+  assert.match(trim.description, /Client: BluSky/);
+  assert.match(trim.description, /Project manager: Sam/);
+  assert.match(trim.description, /Bring a ladder/);
+  assert.equal(rough.listKind, "materials");
+  assert.equal(rough.items[0].name, "Box");
+  assert.equal(plan.flagged.find((row) => row.eventId === "e3").reason, "unmatched");
+  assert.equal(plan.flagged.find((row) => row.eventId === "e4").reason, "ambiguous");
+  assert.equal(plan.flagged.some((row) => row.eventId === "e5"), false);
+  assert.equal(plan.updates.some((row) => row.eventId === "e3" || row.eventId === "e4" || row.eventId === "e5"), false);
+  const again = logic.planCalendarSync(events.map((event) => {
+    const update = plan.updates.find((row) => row.eventId === event.eventId);
+    return update ? Object.assign({}, event, { description: update.description }) : event;
+  }), jobs, materials);
+  assert.equal(again.updates.length, 0);
+  assert.equal(again.matched.find((row) => row.eventId === "e2").listKind, "materials");
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory, materials });
+  deps.listJobs = () => jobs;
+  deps.listJobEvents = () => ({ ok: false, reason: "calendar-not-shared" });
+  const blocked = logic.handleRequest({ method: "POST", path: "/api/jobs/schedule", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.reason, "calendar-not-shared");
+  assert.equal(blocked.matched.length, 0);
+  deps.listJobEvents = () => ({ ok: true, events });
+  const live = logic.handleRequest({ method: "POST", path: "/api/jobs/schedule", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(live.ok, true);
+  assert.equal(live.matched.length, 2);
+  assert.equal(live.flagged.length, 2);
+});
+
+test("photo paths follow the Jobs folder tree and the migration does not guess", () => {
+  assert.equal(logic.contractorFolderForClient("BluSky Restoration").folder, "BluSky");
+  assert.equal(logic.contractorFolderForClient("  ").folder, "Homeowners");
+  assert.equal(logic.contractorFolderForClient("homeowner").folder, "Homeowners");
+  assert.equal(logic.contractorFolderForClient("PuroClean").folder, "PuroClean");
+  assert.equal(logic.contractorFolderForClient("Togadere Properties").folder, "Togadere Properties");
+  assert.equal(logic.contractorFolderForClient("Pleasant Valley").ok, false);
+  assert.equal(logic.jobFolderName("2933 Mockingbird Dr, St. Charles, MO 63301").value, "2933 Mockingbird Dr, St. Charles");
+  assert.equal(logic.jobFolderName("714 Albers Ln, Bethalto, IL 62010").value, "714 Albers Ln, Bethalto IL");
+  assert.equal(logic.jobFolderName("405 Sue-Andra Dr, Collinsville IL").value, "405 Sue-Andra Dr, Collinsville IL");
+  assert.equal(logic.resolveJobFolder("6 Crestwyck Ct, Lake Saint Louis, MO 63367", ["6 Crestwyck Ct, Lake St. Louis"]).value, "6 Crestwyck Ct, Lake St. Louis");
+  assert.equal(logic.assertInsideJobPhotos("Job Photos/Other/99 Oak/Finished/99 Oak - Finished - 2026-11-01 - abc12345.jpg").ok, true);
+  assert.equal(logic.assertNewJobPhotoPath("Job Photos/BluSky/123 Main St/Rough-In/a.jpg").ok, false);
+  assert.equal(logic.assertInsideJobPhotos("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs").ok, true);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Accounting").ok, false);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs/Not A Contractor").ok, false);
+
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const jobs = [{
+    jobId: "job_mockingbird",
+    address: "2933 Mockingbird Dr, St. Charles, MO 63301",
+    client: "BluSky Restoration",
+    status: "active"
+  }, {
+    jobId: "job_home",
+    address: "1002 Barton St, St. Louis, MO 63104",
+    client: "",
+    status: "active"
+  }, {
+    jobId: "job_barton_scout",
+    address: "1002 Barton St, St. Louis, MO 63104",
+    client: "Scout Roe Construction",
+    status: "active"
+  }];
+  const deps = memoryDeps({ employees: ada.directory, graph: true });
+  deps.listJobs = () => jobs;
+  const saved = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Horn%20Restoration/jobs/wrong/stages/rough-in",
+    token: "ada-token-12345678",
+    body: { jobId: "job_mockingbird", dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(saved.status, 202);
+  assert.equal(saved.path, "Desktop/Robinson Electrical/Jobs/BluSky/2933 Mockingbird Dr, St. Charles/Photos/Rough-In/2933 Mockingbird Dr, St. Charles - Rough-In - 2026-12-12 - abc12345.jpg");
+  const home = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/BluSky/jobs/1002%20Barton%20St/stages/trim",
+    token: "ada-token-12345678",
+    body: { jobId: "job_home", dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(home.status, 202);
+  assert.equal(home.path.startsWith("Desktop/Robinson Electrical/Jobs/Homeowners/1002 Barton St, St. Louis/Photos/Trim/"), true);
+  const unknown = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Acme%20Roofing/jobs/9%20Pine/stages/finished",
+    token: "ada-token-12345678",
+    body: { dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.error, "unmatched-contractor");
+
+  const legacy = [
+    { contractor: "BluSky", job: "2933 Mockingbird Dr, St. Charles", stage: "Rough-In", files: [{ id: "file-1", name: "panel.jpg" }] },
+    { contractor: "Other", job: "1002 Barton St, St. Louis", stage: "Trim", files: [{ id: "file-2", name: "trim.jpg" }] },
+    { contractor: "Horn Restoration", job: "7 Taylor Estates, St. Louis", stage: "Finished", files: [{ id: "file-3", name: "done.jpg" }] },
+    { contractor: "BluSky", job: "2933 Mockingbird Dr, St. Charles", stage: "Notes", files: [{ id: "file-4", name: "note.jpg" }] }
+  ];
+  const calls = [];
+  const plan = logic.planJobPhotoMigration(legacy, jobs);
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.applied, false);
+  assert.equal(plan.moves.length, 1);
+  assert.equal(plan.moves[0].to, "Desktop/Robinson Electrical/Jobs/BluSky/2933 Mockingbird Dr, St. Charles/Photos/Rough-In/panel.jpg");
+  assert.equal(plan.moves[0].jobId, "job_mockingbird");
+  assert.equal(plan.ambiguous.length, 1);
+  assert.equal(plan.ambiguous[0].job, "1002 Barton St, St. Louis");
+  assert.equal(plan.unmatched.some((row) => row.job === "7 Taylor Estates, St. Louis"), true);
+  assert.equal(plan.unmatched.some((row) => row.reason === "unknown-stage"), true);
+  const lines = logic.jobPhotoMigrationLines(plan).join("\n");
+  assert.match(lines, /DRY RUN/);
+  assert.match(lines, /UNMATCHED/);
+  assert.match(lines, /AMBIGUOUS/);
+  assert.equal(/MOVED/.test(lines), false);
+  const refused = logic.applyJobPhotoMigration(plan, {
+    graphMove(move) { calls.push(move); return { id: "moved" }; },
+    graphEnsureFolder(path) { calls.push(path); }
+  }, false);
+  assert.equal(refused.reason, "confirm-required");
+  assert.equal(calls.length, 0);
+  const applied = logic.applyJobPhotoMigration(plan, {
+    graphMove(move) { calls.push(move); return { id: "moved" }; },
+    graphEnsureFolder(path) { calls.push(path); }
+  }, true);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.moved.length, 1);
+  assert.equal(calls[1].to, plan.moves[0].to);
+  assert.equal(applied.moved.some((row) => String(row.to).indexOf("Taylor") !== -1), false);
+  assert.equal(applied.moved.some((row) => String(row.to).indexOf("Barton") !== -1), false);
+});
+
+test("scope falls back to the owner's scope files by JR number, then by street address", () => {
+  const fixture = (name) => ({ name, text: readFileSync(new URL("./fixtures/" + name, import.meta.url), "utf8") });
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: added.directory });
+  const eason = jobIdForLabel("1222 Scenic Dr, Herculaneum, MO 63048");
+  const lake = jobIdForLabel("29 Lakemont Drive, St. Charles");
+  const unknown = jobIdForLabel("500 Nowhere Rd");
+  deps.listScopes = () => [];
+  deps.listJobs = () => [
+    { jobId: eason, address: "1222 Scenic Dr, Herculaneum, MO 63048", status: "active" },
+    { jobId: lake, address: "29 Lakemont Drive, St. Charles", status: "active" },
+    { jobId: unknown, address: "500 Nowhere Rd", status: "active" }
+  ];
+  deps.listScopeFiles = () => ({ ok: true, files: [fixture("JR11526.txt"), fixture("JR10026.txt"), fixture("JR13526.txt")] });
+  const ask = (body) => logic.handleRequest({ method: "POST", path: "/api/scope", token: "ada-token-12345678", body }, deps);
+
+  const byAddress = ask({ jobId: eason });
+  assert.equal(byAddress.reason, "scope-file");
+  assert.equal(Object.keys(byAddress.scope).sort().join(","), "address,jobId,tasks");
+  assert.ok(byAddress.scope.tasks.length >= 5);
+  assert.ok(byAddress.scope.tasks[0].startsWith("Remove the existing 200 amp main breaker panel"));
+  assert.ok(Math.max(...byAddress.scope.tasks.map((task) => task.length)) > 240, "long tasks are not cut at 240 characters");
+  assert.equal(JSON.stringify(byAddress).includes("$"), false);
+  assert.equal(JSON.stringify(byAddress).includes("SCOPE OF WORK"), false);
+
+  const abbreviated = ask({ jobId: lake });
+  assert.equal(abbreviated.reason, "scope-file");
+  assert.ok(abbreviated.scope.tasks[0].includes("Ameren"));
+
+  const byNumber = ask({ jobId: "JR13526" });
+  assert.equal(byNumber.reason, "scope-file");
+
+  const none = ask({ jobId: unknown });
+  assert.equal(none.scope, null);
+  assert.equal(none.reason, "no-scope");
+
+  deps.listScopes = () => [{ jobId: eason, address: "1222 Scenic Dr", tasksJson: JSON.stringify(["Sheet task"]) }];
+  assert.equal(ask({ jobId: eason }).scope.tasks[0], "Sheet task");
+  deps.listScopes = () => [];
+
+  deps.listScopeFiles = () => { throw new Error("graph-401"); };
+  assert.equal(ask({ jobId: eason }).scope, null);
+  deps.listScopeFiles = () => ({ ok: true, files: [{ name: "JR20000.txt", text: "JR20000 \u2013 A \u2013 1222 Scenic Dr\n\nSCOPE OF WORK\n\u2022 One\n" }, fixture("JR11526.txt")] });
+  assert.equal(ask({ jobId: eason }).reason, "ambiguous");
+
+  const priced = logic.parseScopeFile("JR99999.txt", "JR99999 \u2013 Cust \u2013 1 Main St\n\nSCOPE OF WORK\n\u2022 Install panel $1,200\n\u2022 Total $5,000\nwrapped line\n\u2022 Mount it\n");
+  assert.equal(priced.number, "JR99999");
+  assert.equal(JSON.stringify(logic.sanitizeScopeTasks(priced.tasks, 700)), JSON.stringify(["Install panel", "Mount it"]));
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes").ok, true);
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Invoices").ok, false);
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes/../Invoices").ok, false);
+});
