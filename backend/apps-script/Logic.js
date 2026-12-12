@@ -2125,6 +2125,143 @@ function handlePtoRoute(req, deps, employee, path) {
   return { status: 404, error: "not-found" };
 }
 
+/* ---- Photo previews for the job screen. Read only, through the server, never a OneDrive page or a pre-signed link. ---- */
+var JOB_PHOTO_TYPES = { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", heic: "image/jpeg", heif: "image/jpeg", bmp: "image/jpeg", tif: "image/jpeg", tiff: "image/jpeg" };
+var PHOTO_THUMB_BATCH = 12;
+var PHOTO_THUMB_CACHE_SECONDS = 21600;
+var PHOTO_FALLBACK_MAX_BYTES = 5 * 1024 * 1024;
+
+/** A photo may be previewed only when it sits in a job's Photos folder (or the older Job Photos folder). */
+function assertJobPhotoItem(info) {
+  if (!info || info.ok === false) return { ok: false, reason: "photo-not-found" };
+  if (!info.isFile) return { ok: false, reason: "not-a-file" };
+  var name = cleanSegment(info.name);
+  if (!name.ok) return { ok: false, reason: "outside-job-photos" };
+  var dot = name.value.lastIndexOf(".");
+  var ext = dot === -1 ? "" : name.value.slice(dot + 1).toLowerCase();
+  if (!JOB_PHOTO_TYPES.hasOwnProperty(ext)) return { ok: false, reason: "unsupported-photo" };
+  var parent = graphParentToPath(info.parentPath);
+  if (!parent.ok) return { ok: false, reason: "outside-job-photos" };
+  var decoded = decodePhotoPath(parent.path);
+  if (!decoded.ok) return { ok: false, reason: "outside-job-photos" };
+  var parts = decoded.parts;
+  var allowed = false;
+  if (parts[0] === LEGACY_JOB_PHOTOS_ROOT) {
+    allowed = legacyFilePath(parts.concat([name.value]));
+  } else {
+    var cab = splitCabinet(parts);
+    var tail = (cab && cab.tail) || [];
+    allowed = !!(cab && cab.job && tail[0] === PHOTOS_DIR && (tail.length === 1 || (tail.length === 2 && !!photoStageLabel(tail[1]))));
+  }
+  if (!allowed) return { ok: false, reason: "outside-job-photos" };
+  return { ok: true, name: name.value, mimeType: JOB_PHOTO_TYPES[ext], size: Number(info.size) || 0 };
+}
+
+function photoThumbCacheKey_(id) { return "pt1:" + id; }
+
+/** Many small previews in one answer, for the photo grid. The links Graph gives the server never go to the phone. */
+function photoThumbsRequest(req, deps) {
+  var raw = (req.body && req.body.ids) || (req.query && req.query.ids) || [];
+  if (typeof raw === "string") raw = raw.split(",");
+  var ids = [];
+  (Array.isArray(raw) ? raw : []).forEach(function (item) {
+    var id = String(item || "");
+    if (ids.indexOf(id) === -1) ids.push(id);
+  });
+  if (!ids.length) return { status: 400, error: "ids-required" };
+  if (ids.length > PHOTO_THUMB_BATCH) return { status: 400, error: "too-many-ids" };
+  for (var i = 0; i < ids.length; i++) if (!/^[A-Za-z0-9!_-]{6,100}$/.test(ids[i])) return { status: 400, error: "bad-id" };
+  if (!deps.graphPhotoInfos || !deps.graphFetchBytes || (deps.graphConfigured && !deps.graphConfigured())) return { status: 503, error: "not-connected" };
+  var cache = cacheOf_(deps);
+  var results = {};
+  var missing = [];
+  var hits = 0;
+  ids.forEach(function (id) {
+    var cached = null;
+    if (cache) { try { cached = JSON.parse(cache.get(photoThumbCacheKey_(id)) || "null"); } catch (err) { cached = null; } }
+    if (cached && cached.contentBase64) { results[id] = cached; hits += 1; }
+    else missing.push(id);
+  });
+  var failedStep = "";
+  if (missing.length) {
+    var infos;
+    try { infos = deps.graphPhotoInfos(missing, "medium") || []; }
+    catch (err) { return { status: 502, error: "thumbs-unavailable", code: safeFailureCode((err && err.message) || "info-exception") }; }
+    var toFetch = [];
+    var fetchIds = [];
+    var checks = {};
+    missing.forEach(function (id, index) {
+      var info = infos[index];
+      var check = assertJobPhotoItem(info);
+      checks[id] = check;
+      if (!check.ok) { results[id] = { id: id, ok: false, reason: check.reason }; return; }
+      var link = String((info && info.thumbUrl) || "");
+      if (!/^https:\/\//i.test(link)) { results[id] = { id: id, ok: false, reason: "no-thumbnail", name: check.name }; return; }
+      toFetch.push(link);
+      fetchIds.push(id);
+    });
+    if (toFetch.length) {
+      var bytes;
+      try { bytes = deps.graphFetchBytes(toFetch) || []; }
+      catch (err) { bytes = []; failedStep = safeFailureCode((err && err.message) || "fetch-exception"); }
+      fetchIds.forEach(function (id, index) {
+        var got = bytes[index];
+        var check = checks[id];
+        if (got && got.ok && got.contentBase64) {
+          var entry = { id: id, ok: true, name: check.name, mimeType: got.mimeType || "image/jpeg", contentBase64: got.contentBase64 };
+          results[id] = entry;
+          if (cache && entry.contentBase64.length < 90000) {
+            try { cache.put(photoThumbCacheKey_(id), JSON.stringify(entry), PHOTO_THUMB_CACHE_SECONDS); } catch (err) { /* shown next time */ }
+          }
+        } else {
+          results[id] = { id: id, ok: false, reason: (got && got.reason) || failedStep || "thumb-failed", name: check.name };
+        }
+      });
+    }
+  }
+  return { status: 200, ok: true, size: "medium", cacheHits: hits, photos: ids.map(function (id) { return results[id] || { id: id, ok: false, reason: "thumb-failed" }; }) };
+}
+
+/** One photo at viewing size (Graph's large preview, about 800 pixels). Falls back to the file itself only when it is small. */
+function photoViewRequest(req, deps, employee) {
+  var id = String((req.body && req.body.id) || (req.query && req.query.id) || "");
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(id)) return { status: 400, error: "bad-id" };
+  if (!deps.graphPhotoInfos || !deps.graphFetchBytes || (deps.graphConfigured && !deps.graphConfigured())) return { status: 503, error: "not-connected" };
+  var fail = function (stage, code, status, error) {
+    var entry = { at: new Date().toISOString(), stage: "photo-" + stage, code: safeFailureCode(code), item: id.slice(-10), employeeId: String((employee && employee.employeeId) || "") };
+    if (deps.logFileFailure) { try { deps.logFileFailure(entry); } catch (logErr) { /* logging never blocks the answer */ } }
+    return { status: status || 502, error: error || "photo-unavailable", code: entry.code };
+  };
+  var infos;
+  try { infos = deps.graphPhotoInfos([id], "large") || []; }
+  catch (err) { return fail("info", (err && err.message) || "info-exception"); }
+  var info = infos[0];
+  var check = assertJobPhotoItem(info);
+  if (!check.ok) return fail("check", check.reason, check.reason === "photo-not-found" ? 404 : 403, check.reason);
+  var link = String((info && info.thumbUrl) || "");
+  var tried = [];
+  if (/^https:\/\//i.test(link)) {
+    var got = null;
+    try { got = (deps.graphFetchBytes([link]) || [])[0]; } catch (err) { tried.push("preview-exception"); }
+    if (got && got.ok && got.contentBase64) {
+      return { status: 200, ok: true, id: id, name: check.name, mimeType: got.mimeType || "image/jpeg", via: "preview", contentBase64: got.contentBase64 };
+    }
+    if (got) tried.push((got.reason || "preview-failed"));
+  } else {
+    tried.push("no-preview");
+  }
+  if (deps.graphItemContent && check.size > 0 && check.size <= PHOTO_FALLBACK_MAX_BYTES) {
+    try {
+      var body = deps.graphItemContent(id, info) || {};
+      if (body.contentBase64) return { status: 200, ok: true, id: id, name: check.name, mimeType: check.mimeType, via: "file", contentBase64: body.contentBase64 };
+      tried.push("file-empty");
+    } catch (err) { tried.push("file-" + String((err && err.message) || "failed").slice(0, 30)); }
+  } else if (check.size > PHOTO_FALLBACK_MAX_BYTES) {
+    tried.push("too-large-for-fallback");
+  }
+  return fail("view", tried.join(",") || "preview-failed");
+}
+
 function handleJobsRoute(req, deps, employee, path) {
   var crewEdit = deps.jobsCrewEdit && deps.jobsCrewEdit() === true;
   var editing = path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile";
@@ -2190,6 +2327,8 @@ function handleJobsRoute(req, deps, employee, path) {
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/detail") {
     return jobDetailRequest(req, deps, jobs);
   }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/photo-thumbs") return photoThumbsRequest(req, deps);
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/photo-view") return photoViewRequest(req, deps, employee);
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposal-file") {
     var fileItemId = String((req.body && req.body.id) || (req.query && req.query.id) || "");
     if (!/^[A-Za-z0-9!_-]{6,100}$/.test(fileItemId)) return { status: 400, error: "bad-id" };

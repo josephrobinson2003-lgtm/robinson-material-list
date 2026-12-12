@@ -1561,3 +1561,142 @@ test("the live script wraps CacheService for the cache and the phone warm-up rou
   assert.equal(logic.handleRequest({ method: "GET", path: "/api/health", token: "", body: {} }, memoryDeps({ employees: [] })).status, 200);
 });
 
+
+
+/* ---- 1.10.7: photo previews through the server ---- */
+const PHOTO_PARENT = "/drive/root:/Desktop/Robinson Electrical/Jobs/BluSky/1201 Rushmore, Sikeston/Photos/Pre";
+function photoDeps(extra) {
+  const deps = cachedJobDeps();
+  const state = { infoCalls: [], byteCalls: [], items: {} };
+  const add = (id, fields) => { state.items[id] = Object.assign({ ok: true, id, name: id + ".jpg", size: 2000000, isFile: true, parentPath: PHOTO_PARENT, thumbUrl: "https://my.microsoftpersonalcontent.com/thumb/" + id + "?tempauth=SECRET" }, fields || {}); };
+  add("PHOTO_ONE_1"); add("PHOTO_TWO_2");
+  add("TM_FILE_001", { name: "tm.txt", parentPath: "/drive/root:/Desktop/Robinson Electrical/Jobs/BluSky/1201 Rushmore, Sikeston/T&M" });
+  add("INVOICE_001", { name: "inv.jpg", parentPath: "/drive/root:/Desktop/Robinson Electrical/Accounting/Invoices/Active Invoices" });
+  add("PROPOSAL_01", { name: "p.jpg", parentPath: "/drive/root:/Desktop/Robinson Electrical/.Proposals" });
+  add("DOC_NOT_IMG", { name: "notes.pdf" });
+  add("NO_THUMB_01", { thumbUrl: "" });
+  add("BIG_NO_THUMB", { thumbUrl: "", size: 9000000 });
+  add("FOLDER_0001", { isFile: false });
+  deps.graphPhotoInfos = (ids, size) => { state.infoCalls.push({ ids: ids.slice(), size }); return ids.map((id) => state.items[id] || { ok: false, reason: "photo-not-found" }); };
+  deps.graphFetchBytes = (urls) => { state.byteCalls.push(urls.slice()); return urls.map((url) => ({ ok: true, contentBase64: "QUJD" + url.split("?")[0].slice(-6), mimeType: "image/jpeg" })); };
+  deps.graphItemContent = (id) => ({ contentBase64: "RklMRQ==" });
+  deps.logFileFailure = (entry) => { (state.logged = state.logged || []).push(entry); };
+  Object.assign(deps, extra || {});
+  deps.photoState = state;
+  return deps;
+}
+const thumbsReq = (ids, token) => ({ method: "POST", path: "/api/jobs/photo-thumbs", token: token || "ada-token-12345678", body: { ids } });
+const viewReq = (id, token) => ({ method: "POST", path: "/api/jobs/photo-view", token: token || "ada-token-12345678", body: { id } });
+
+test("photo previews come back as bytes in one parallel round, and no pre-signed link ever reaches the phone", () => {
+  const deps = photoDeps();
+  const res = logic.handleRequest(thumbsReq(["PHOTO_ONE_1", "PHOTO_TWO_2"]), deps);
+  assert.equal(res.status, 200, JSON.stringify(res));
+  assert.equal(res.photos.length, 2);
+  assert.equal(res.photos[0].ok, true);
+  assert.match(res.photos[0].contentBase64, /^QUJD/);
+  assert.equal(res.photos[0].mimeType, "image/jpeg");
+  assert.equal(deps.photoState.infoCalls.length, 1, "one info round for the whole batch");
+  assert.equal(deps.photoState.byteCalls.length, 1, "one download round for the whole batch");
+  assert.equal(deps.photoState.infoCalls[0].size, "medium");
+  const text = JSON.stringify(res);
+  assert.equal(/tempauth|microsoftpersonalcontent|https:\/\/|SECRET|webUrl|downloadUrl/i.test(text), false);
+});
+
+test("previews are refused outside a job's Photos folder, and those links are never downloaded", () => {
+  const deps = photoDeps();
+  const ids = ["INVOICE_001", "PROPOSAL_01", "TM_FILE_001", "DOC_NOT_IMG", "FOLDER_0001", "NO_THUMB_01", "MISSING_0001", "PHOTO_ONE_1"];
+  const res = logic.handleRequest(thumbsReq(ids), deps);
+  assert.equal(res.status, 200);
+  const by = {};
+  res.photos.forEach((p) => { by[p.id] = p; });
+  assert.equal(by.INVOICE_001.ok, false);
+  assert.equal(by.INVOICE_001.reason, "outside-job-photos");
+  assert.equal(by.PROPOSAL_01.reason, "outside-job-photos");
+  assert.equal(by.TM_FILE_001.reason, "unsupported-photo");
+  assert.equal(by.DOC_NOT_IMG.reason, "unsupported-photo");
+  assert.equal(by.FOLDER_0001.reason, "not-a-file");
+  assert.equal(by.NO_THUMB_01.reason, "no-thumbnail");
+  assert.equal(by.MISSING_0001.reason, "photo-not-found");
+  assert.equal(by.PHOTO_ONE_1.ok, true);
+  assert.deepEqual(deps.photoState.byteCalls.map((urls) => urls.length), [1], "only the allowed photo was downloaded");
+  assert.ok(deps.photoState.byteCalls[0][0].indexOf("PHOTO_ONE_1") !== -1);
+  const legacy = photoDeps();
+  legacy.photoState.items.OLD_PHOTO_1 = { ok: true, id: "OLD_PHOTO_1", name: "a.jpg", size: 1000, isFile: true, parentPath: "/drive/root:/Job Photos/BluSky/1201 Rushmore, Sikeston/Pre", thumbUrl: "https://x.example/t" };
+  assert.equal(logic.handleRequest(thumbsReq(["OLD_PHOTO_1"]), legacy).photos[0].ok, true, "the older Job Photos folder still previews");
+});
+
+test("previews need the token first, validate ids, and cap a batch at 12", () => {
+  const deps = photoDeps();
+  const cache = fakeCache();
+  deps.cache = cache;
+  const before = cache.stats.gets;
+  assert.equal(logic.handleRequest(thumbsReq(["PHOTO_ONE_1"], "bad-token-123456"), deps).status, 401);
+  assert.equal(logic.handleRequest(viewReq("PHOTO_ONE_1", "bad-token-123456"), deps).status, 401);
+  assert.equal(cache.stats.gets, before);
+  assert.equal(deps.photoState.infoCalls.length, 0);
+  assert.equal(logic.handleRequest(thumbsReq([]), deps).status, 400);
+  assert.equal(logic.handleRequest(thumbsReq(["a b/c"]), deps).error, "bad-id");
+  const many = []; for (let i = 0; i < 13; i += 1) many.push("PHOTO_ID_" + i);
+  assert.equal(logic.handleRequest(thumbsReq(many), deps).error, "too-many-ids");
+  assert.equal(logic.handleRequest(viewReq("../x"), deps).error, "bad-id");
+  const off = photoDeps({ graphConfigured: () => false });
+  assert.equal(logic.handleRequest(thumbsReq(["PHOTO_ONE_1"]), off).status, 503);
+});
+
+test("a preview already fetched is served from the server cache the next time", () => {
+  const deps = photoDeps();
+  deps.cache = fakeCache();
+  const first = logic.handleRequest(thumbsReq(["PHOTO_ONE_1", "PHOTO_TWO_2"]), deps);
+  assert.equal(first.cacheHits, 0);
+  const second = logic.handleRequest(thumbsReq(["PHOTO_ONE_1", "PHOTO_TWO_2"]), deps);
+  assert.equal(second.cacheHits, 2);
+  assert.equal(deps.photoState.infoCalls.length, 1, "no Graph call the second time");
+  assert.equal(second.photos[1].contentBase64, first.photos[1].contentBase64);
+  const failing = photoDeps();
+  failing.cache = fakeCache();
+  failing.graphFetchBytes = (urls) => urls.map(() => ({ ok: false, reason: "fetch-403" }));
+  const bad = logic.handleRequest(thumbsReq(["PHOTO_ONE_1"]), failing);
+  assert.equal(bad.photos[0].ok, false);
+  assert.equal(bad.photos[0].reason, "fetch-403");
+  assert.equal([...failing.cache.store.keys()].filter((key) => key.indexOf("pt1:") === 0).length, 0, "a failure is not cached");
+  assert.equal([...deps.cache.store.keys()].filter((key) => key.indexOf("pt1:") === 0).length, 2, "a good preview is cached");
+});
+
+test("one photo opens at viewing size, falls back to a small file, and every failure has a step code", () => {
+  const deps = photoDeps();
+  const ok = logic.handleRequest(viewReq("PHOTO_ONE_1"), deps);
+  assert.equal(ok.status, 200, JSON.stringify(ok));
+  assert.equal(ok.via, "preview");
+  assert.equal(ok.name, "PHOTO_ONE_1.jpg");
+  assert.equal(deps.photoState.infoCalls[0].size, "large");
+  assert.equal(/tempauth|https:\/\//.test(JSON.stringify(ok)), false);
+  const small = logic.handleRequest(viewReq("NO_THUMB_01"), deps);
+  assert.equal(small.status, 200);
+  assert.equal(small.via, "file");
+  assert.equal(small.mimeType, "image/jpeg");
+  const big = logic.handleRequest(viewReq("BIG_NO_THUMB"), deps);
+  assert.equal(big.status, 502);
+  assert.match(big.code, /too-large-for-fallback/);
+  assert.equal(logic.handleRequest(viewReq("INVOICE_001"), deps).status, 403);
+  assert.equal(logic.handleRequest(viewReq("MISSING_0001"), deps).status, 404);
+  const down = photoDeps({ graphFetchBytes: () => [{ ok: false, reason: "fetch-403" }], graphItemContent: () => { throw new Error("download-401,content-401"); } });
+  const lost = logic.handleRequest(viewReq("PHOTO_ONE_1"), down);
+  assert.equal(lost.status, 502);
+  assert.match(lost.code, /fetch-403/);
+  assert.ok(down.photoState.logged && down.photoState.logged.length >= 1, "failures are logged for the owner's file log");
+  const crash = photoDeps({ graphPhotoInfos: () => { throw new Error("info-500"); } });
+  const crashed = logic.handleRequest(viewReq("PHOTO_ONE_1"), crash);
+  assert.equal(crashed.status, 502);
+  assert.match(crashed.code, /info-500/);
+});
+
+test("the live script wires the preview helpers and never returns a link", () => {
+  const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
+  assert.match(code, /graphPhotoInfos: function/);
+  assert.match(code, /graphFetchBytes: function/);
+  const graph = readFileSync(new URL("../apps-script/Graph.js", import.meta.url), "utf8");
+  const fetchBytes = graph.slice(graph.indexOf("function graphFetchBytes_"), graph.indexOf("function headerValue_"));
+  assert.equal(/Authorization/.test(fetchBytes), false, "pre-signed links are fetched without a token");
+  assert.match(graph, /fetchAll\(requests\)/);
+});

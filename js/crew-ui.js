@@ -17,6 +17,7 @@ import { flushQueue } from "./sync-queue.js";
 import { loadingHtml, safeSection } from "./loading.js";
 import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
+import { THUMB_BATCH, chunkIds, createPhotoViewer, dataUrl, describeRemote, photoSectionHtml, tileInnerHtml } from "./photo-view.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
   confirmJob, deletePin, editEntry, emptyState, manualStart, rejectSuggestion, reviewDay,
@@ -34,6 +35,13 @@ let suggestion = null;
 let photoMessage = "";
 /** The Rough-In / Pre / Trim / Finished choice for the job screen, kept across redraws so a background refresh cannot reset it to Pre. */
 let jobPhotoStage = "";
+// Photo sections: which stages are open (kept across redraws), the previews fetched so far, and the viewer.
+const photoOpen = new Set();
+const photoThumbs = new Map();
+const photoThumbBusy = new Set();
+const photoLarge = new Map();
+let photoViewer = null;
+let photoSectionsWired = false;
 /** What the last pick did, shown under the picker on the job screen. kind: "" | "ok" | "warn" | "busy". */
 let jobPhotoStatus = { text: "", kind: "" };
 let jobPhotoBusy = false;
@@ -117,6 +125,7 @@ export async function startCrewApp() {
   jobs = loadJobBook();
   applyCachedJobList();
   wirePrefetch();
+  wirePhotoSections();
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
   try { draw(); restoreTab(); } catch { /* the loading ring in the page stays until the first good draw */ }
   await Promise.all([healthWarm, refreshSharedJobs()]);
@@ -1096,6 +1105,7 @@ function draw() {
     setTimeout(() => { if (punchFlash === flash) punchFlash = ""; }, 900);
   }
   restoreTab();
+  ensureOpenStageThumbs();
 }
 
 function reviewHtml(review) {
@@ -1303,15 +1313,139 @@ function scopeHtml() {
   }).join("") + "</ol>";
 }
 
+function photoOpenKey(stageId) { return String(openJobId || "") + "|" + stageId; }
+
+function rememberThumb(id, value) {
+  photoThumbs.delete(id);
+  photoThumbs.set(id, value);
+  while (photoThumbs.size > 300) photoThumbs.delete(photoThumbs.keys().next().value);
+}
+
+function stageRows(stageId) {
+  return (((jobDetail && jobDetail.photos) || {})[stageId]) || [];
+}
+
+function paintThumbs(ids) {
+  if (typeof document === "undefined") return;
+  const wanted = new Set(ids);
+  document.querySelectorAll("[data-photo-view]").forEach((tile) => {
+    const id = tile.getAttribute("data-photo-view");
+    if (!wanted.has(id)) return;
+    const row = stageRows(tile.getAttribute("data-photo-stage")).find((item) => item.id === id) || { name: "Photo" };
+    tile.innerHTML = tileInnerHtml(row, photoThumbs.get(id), esc);
+  });
+  document.querySelectorAll("details[data-photo-section][open]").forEach((section) => {
+    const stageId = section.getAttribute("data-photo-section");
+    const failed = stageRows(stageId).map((row) => photoThumbs.get(row.id)).filter((thumb) => thumb && thumb.error);
+    const old = section.querySelector("[data-photo-note]");
+    if (!failed.length) { if (old) old.remove(); return; }
+    const text = failed.length + " preview" + (failed.length === 1 ? "" : "s") + " could not load (" + failed[0].error + "). You can still tap a photo to try opening it. Close and reopen this section to retry.";
+    if (old) { old.textContent = text; return; }
+    const note = document.createElement("p");
+    note.className = "warn";
+    note.setAttribute("data-photo-note", "1");
+    note.textContent = text;
+    const grid = section.querySelector(".photo-grid");
+    if (grid) section.insertBefore(note, grid);
+  });
+}
+
+async function loadThumbBatch(jobId, ids) {
+  let failure = "";
+  try {
+    const remote = await callBackend("/api/jobs/photo-thumbs", { ids });
+    if (remote && remote.signedOut) failure = "signed out";
+    else {
+      const data = (remote && remote.data) || {};
+      if (data.ok === true && Array.isArray(data.photos)) {
+        data.photos.forEach((photo) => {
+          if (!photo || !photo.id) return;
+          rememberThumb(photo.id, photo.ok && photo.contentBase64 ? dataUrl(photo.mimeType, photo.contentBase64) : { error: String(photo.reason || "preview failed") });
+        });
+      } else failure = describeRemote(remote);
+    }
+  } catch (err) {
+    failure = String((err && err.message) || "preview failed");
+  }
+  ids.forEach((id) => {
+    if (failure || !photoThumbs.has(id)) rememberThumb(id, { error: failure || "no preview came back" });
+    photoThumbBusy.delete(id);
+  });
+  if (openJobId === jobId) paintThumbs(ids);
+}
+
+// Fetch previews only for sections that are open, a dozen at a time, two requests at once.
+async function ensureOpenStageThumbs() {
+  if (!openJobId || !jobDetail || !jobDetail.photos) return;
+  const jobId = openJobId;
+  const need = [];
+  STAGES.forEach((stage) => {
+    if (!photoOpen.has(photoOpenKey(stage.id))) return;
+    stageRows(stage.id).forEach((row) => {
+      if (row.id && !photoThumbs.has(row.id) && !photoThumbBusy.has(row.id)) need.push(row.id);
+    });
+  });
+  if (!need.length) return;
+  need.forEach((id) => photoThumbBusy.add(id));
+  const batches = chunkIds(need, THUMB_BATCH);
+  let next = 0;
+  const worker = async () => { while (next < batches.length) await loadThumbBatch(jobId, batches[next++]); };
+  await Promise.all([worker(), worker()]);
+}
+
+async function fetchLargePhoto(row) {
+  if (photoLarge.has(row.id)) return photoLarge.get(row.id);
+  const remote = await callBackend("/api/jobs/photo-view", { id: row.id });
+  if (remote && remote.signedOut) throw new Error("you are signed out");
+  const data = (remote && remote.data) || {};
+  if (!(data.ok === true && data.contentBase64)) throw new Error(describeRemote(remote));
+  const url = dataUrl(data.mimeType, data.contentBase64);
+  photoLarge.set(row.id, url);
+  while (photoLarge.size > 6) photoLarge.delete(photoLarge.keys().next().value);
+  return url;
+}
+
+function wirePhotoSections() {
+  if (photoSectionsWired || typeof document === "undefined") return;
+  photoSectionsWired = true;
+  photoViewer = createPhotoViewer({
+    document,
+    window,
+    fetchLarge: fetchLargePhoto,
+    prefetch: (row) => { fetchLargePhoto(row).catch(() => {}); }
+  });
+  document.addEventListener("toggle", (event) => {
+    const node = event.target;
+    if (!node || !node.matches || !node.matches("details[data-photo-section]")) return;
+    const key = photoOpenKey(node.getAttribute("data-photo-section"));
+    if (node.open === photoOpen.has(key)) return;
+    if (node.open) {
+      photoOpen.add(key);
+      stageRows(node.getAttribute("data-photo-section")).forEach((row) => {
+        const thumb = photoThumbs.get(row.id);
+        if (thumb && thumb.error) photoThumbs.delete(row.id);
+      });
+    } else photoOpen.delete(key);
+    draw();
+  }, true);
+  document.addEventListener("click", (event) => {
+    const tile = event.target && event.target.closest ? event.target.closest("[data-photo-view]") : null;
+    if (!tile) return;
+    const rows = stageRows(tile.getAttribute("data-photo-stage"));
+    const at = rows.findIndex((row) => row.id === tile.getAttribute("data-photo-view"));
+    if (at >= 0) photoViewer.open(rows, at);
+  });
+}
+
 function photoStageHtml() {
   const photos = (jobDetail && jobDetail.photos) || {};
-  const blocks = STAGES.map((stage) => {
-    const rows = photos[stage.id] || [];
-    const list = rows.length
-      ? rows.map((row) => "<p>" + esc(row.name || "Photo") + "</p>").join("")
-      : "<p>No " + esc(stage.label) + " photos yet.</p>";
-    return "<h3>" + esc(stage.label) + " photos" + (rows.length ? " (" + rows.length + ")" : "") + "</h3>" + list;
-  }).join("");
+  const blocks = STAGES.map((stage) => photoSectionHtml({
+    stage,
+    rows: photos[stage.id] || [],
+    open: photoOpen.has(photoOpenKey(stage.id)),
+    thumbs: photoThumbs,
+    esc
+  })).join("");
   const chosenStage = jobPhotoStage || (STAGES[0] && STAGES[0].id) || "";
   const unsent = openJobId ? (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded").length : 0;
   return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '"' + (stage.id === chosenStage ? " selected" : "") + ">" + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">' + (unsent ? "Retry " + unsent + " not uploaded" : "Upload chosen photos") + '</button></div><p class="hint">Pick the stage, tap Choose photos, and the photos upload as soon as you tap Done.</p><div id="job_photo_status" role="status" aria-live="polite">' + jobPhotoStatusHtml() + "</div>";
@@ -1890,6 +2024,7 @@ function closeJobScreen(fromHistory) {
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("popstate", () => {
+    if (photoViewer && photoViewer.isOpen()) { photoViewer.close(true); return; }
     if (openJobId) closeJobScreen(true);
   });
 }

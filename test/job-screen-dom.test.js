@@ -156,7 +156,7 @@ maybe("the job screen renders the proposal button from the one-call detail answe
   assert.ok(proposal, "PN0226.pdf has an Open button");
   assert.match(proposal.textContent, /Open PN0226\.pdf/);
   assert.ok(screen.querySelector('[data-open-file="t1"]'), "the T&M file has an Open button");
-  assert.match(text, /pre1\.jpg/);
+  assert.match(text, /Pre photos \(1\)/);
   assert.match(text, /Box/);
   assert.equal(text.includes("No proposal was found"), false);
   assert.ok(calls.includes("/api/jobs/detail"));
@@ -544,4 +544,181 @@ maybe("every other way a pick can fail also shows a message", async () => {
   await settle(80);
   assert.equal(uploadCalls(again.calls).length, 1, "the photo is not sent twice");
   assert.match(again.w.document.getElementById("job_photo_status").textContent, /already uploaded/);
+});
+
+
+/* ---- 1.10.7: collapsible photo sections and the photo viewer ---- */
+function manyPhotos(count, stage) {
+  const rows = [];
+  for (let i = 1; i <= count; i += 1) rows.push({ id: (stage || "PRE") + "_PHOTO_" + String(i).padStart(3, "0"), name: (stage || "pre").toLowerCase() + "-" + i + ".jpg" });
+  return rows;
+}
+const bigDetail = () => Object.assign(detailResponse(), { photos: { pre: manyPhotos(30, "PRE"), "rough-in": [], trim: manyPhotos(2, "TRIM"), finished: [] } });
+const thumbsOk = (body) => ({ status: 200, ok: true, size: "medium", photos: body.ids.map((id) => ({ id, ok: true, name: id + ".jpg", mimeType: "image/jpeg", contentBase64: "QUJDREVG" })) });
+const viewOk = (body) => ({ status: 200, ok: true, id: body.id, name: body.id + ".jpg", mimeType: "image/jpeg", via: "preview", contentBase64: "VklFV0VE" + body.id.slice(-3) });
+const photoRoutes = (extra) => baseRoutes(Object.assign({ "/api/jobs/detail": () => bigDetail(), "/api/jobs/photo-thumbs": thumbsOk, "/api/jobs/photo-view": viewOk }, extra || {}));
+async function openStage(w, stage) {
+  const details = w.document.querySelector('details[data-photo-section="' + stage + '"]');
+  details.open = true;
+  details.dispatchEvent(new w.Event("toggle"));
+  await settle(80);
+}
+const viewerOf = (w) => w.document.querySelector(".photo-viewer");
+const viewerShown = (w) => { const v = viewerOf(w); return !!v && !v.hidden; };
+
+maybe("photo stages are collapsed by default, show their counts, and load no pictures", async () => {
+  const { w, calls } = await boot(photoRoutes());
+  await openJob(w);
+  const sections = Array.from(w.document.querySelectorAll("details[data-photo-section]"));
+  assert.deepEqual(sections.map((node) => node.getAttribute("data-photo-section")), ["pre", "rough-in", "trim", "finished"]);
+  assert.ok(sections.every((node) => !node.open), "every stage starts closed");
+  assert.match(sections[0].querySelector("summary").textContent, /Pre photos \(30\)/);
+  assert.match(sections[2].querySelector("summary").textContent, /Trim photos \(2\)/);
+  assert.equal(w.document.querySelectorAll(".photo-tile").length, 0, "no tiles are drawn for closed sections");
+  assert.equal(w.document.querySelectorAll("#job_detail_card img").length, 0);
+  assert.equal(calls.includes("/api/jobs/photo-thumbs"), false, "nothing is fetched for closed sections");
+  assert.ok(w.document.getElementById("job_photo_files"), "the upload picker is still there");
+});
+
+maybe("opening a stage loads a grid of previews in batches of 12, only for that stage", async () => {
+  const { w, calls, bodies } = await boot(photoRoutes());
+  await openJob(w);
+  await openStage(w, "pre");
+  const batches = bodies.filter((body, i) => calls[i] === "/api/jobs/photo-thumbs").map((body) => body.ids.length).sort((a, b) => b - a);
+  assert.deepEqual(batches, [12, 12, 6]);
+  const tiles = w.document.querySelectorAll('details[data-photo-section="pre"] .photo-tile');
+  assert.equal(tiles.length, 30);
+  const img = tiles[0].querySelector("img");
+  assert.ok(img, "the first tile shows a picture");
+  assert.match(img.getAttribute("src"), /^data:image\/jpeg;base64,/);
+  const asked = bodies.filter((body, i) => calls[i] === "/api/jobs/photo-thumbs").flatMap((body) => body.ids);
+  assert.equal(asked.some((id) => id.indexOf("TRIM") === 0), false, "the closed Trim stage was not fetched");
+  const page = w.document.getElementById("job_detail_card").innerHTML;
+  assert.equal(/tempauth|microsoftpersonalcontent|onedrive\.live|https?:\/\/[^"' ]*\.(jpg|png)/i.test(page), false, "no OneDrive link is in the page");
+  await openStage(w, "trim");
+  assert.equal(w.document.querySelectorAll('details[data-photo-section="trim"] .photo-tile img').length, 2);
+});
+
+maybe("open and closed stages survive the background refresh redraw, and previews are not fetched again", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", Object.assign(bigDetail(), { proposals: { status: 200, files: [], tmFiles: [], reason: "none" } })); };
+  const { w, calls } = await boot(photoRoutes({ "/api/jobs/detail": async () => { await gate; return bigDetail(); } }), seed);
+  await openJob(w);
+  await openStage(w, "pre");
+  const thumbCalls = () => calls.filter((path) => path === "/api/jobs/photo-thumbs").length;
+  const before = thumbCalls();
+  assert.equal(before, 3);
+  release();
+  await settle(100);
+  assert.ok(jobDetailCalls(calls) >= 1);
+  assert.equal(w.document.querySelector('details[data-photo-section="pre"]').open, true, "Pre is still open after the redraw");
+  assert.equal(w.document.querySelector('details[data-photo-section="trim"]').open, false);
+  assert.equal(w.document.querySelectorAll('details[data-photo-section="pre"] .photo-tile img').length, 30);
+  assert.equal(thumbCalls(), before, "the previews were kept, not fetched again");
+  const pre = w.document.querySelector('details[data-photo-section="pre"]');
+  pre.open = false;
+  pre.dispatchEvent(new w.Event("toggle"));
+  await settle(80);
+  assert.equal(w.document.querySelector('details[data-photo-section="pre"]').open, false);
+  assert.equal(w.document.querySelectorAll(".photo-tile").length, 0);
+});
+
+maybe("tapping a photo opens it full screen, Next and swipe move through them, and Close returns to the job", async () => {
+  const { w, calls, bodies, errors } = await boot(photoRoutes());
+  await openJob(w);
+  await openStage(w, "pre");
+  w.document.querySelectorAll('details[data-photo-section="pre"] .photo-tile')[4].click();
+  await settle(80);
+  assert.equal(viewerShown(w), true, "the viewer opened");
+  const v = viewerOf(w);
+  assert.match(v.querySelector("[data-pv-title]").textContent, /pre-5\.jpg/);
+  assert.match(v.querySelector("[data-pv-count]").textContent, /5 of 30/);
+  const img = v.querySelector(".photo-viewer-img");
+  assert.ok(img, "the big picture is shown");
+  assert.match(img.getAttribute("src"), /^data:image\/jpeg;base64,VklFV0VE/);
+  const viewIds = () => bodies.filter((body, i) => calls[i] === "/api/jobs/photo-view").map((body) => body.id);
+  assert.equal(viewIds()[0], "PRE_PHOTO_005");
+  v.querySelector("[data-pv-next]").click();
+  await settle(80);
+  assert.match(v.querySelector("[data-pv-count]").textContent, /6 of 30/);
+  assert.match(v.querySelector(".photo-viewer-img").getAttribute("src"), /006$/);
+  const touch = (type, x, y) => { const e = new w.Event(type, { bubbles: true }); e.changedTouches = [{ clientX: x, clientY: y }]; v.dispatchEvent(e); };
+  touch("touchstart", 300, 200); touch("touchend", 100, 210);
+  await settle(80);
+  assert.match(v.querySelector("[data-pv-count]").textContent, /7 of 30/, "a left swipe goes to the next photo");
+  touch("touchstart", 100, 200); touch("touchend", 300, 205);
+  await settle(80);
+  assert.match(v.querySelector("[data-pv-count]").textContent, /6 of 30/, "a right swipe goes back");
+  w.document.querySelector("[data-pv-close]").click();
+  await settle(80);
+  assert.equal(viewerShown(w), false, "Close hides the viewer");
+  assert.ok(w.document.getElementById("job_detail_card"), "the job screen is still open");
+  assert.equal(errors.length, 0, errors.join("; "));
+});
+
+maybe("the phone's back button closes the viewer first, then the job", async () => {
+  const { w } = await boot(photoRoutes());
+  await openJob(w);
+  await openStage(w, "pre");
+  w.document.querySelector('details[data-photo-section="pre"] .photo-tile').click();
+  await settle(80);
+  assert.equal(viewerShown(w), true);
+  w.history.back();
+  await settle(100);
+  assert.equal(viewerShown(w), false, "back closed the viewer");
+  assert.ok(w.document.getElementById("job_detail_card"), "and left the job screen open");
+  w.history.back();
+  await settle(100);
+  assert.ok(w.document.getElementById("scope_find"), "a second back returns to the jobs list");
+});
+
+maybe("a photo that will not open shows the reason and a Try again that works", async () => {
+  let fail = true;
+  const { w, calls } = await boot(photoRoutes({ "/api/jobs/photo-view": (body) => fail ? { status: 502, error: "photo-unavailable", code: "fetch-403" } : viewOk(body) }));
+  await openJob(w);
+  await openStage(w, "pre");
+  w.document.querySelector('details[data-photo-section="pre"] .photo-tile').click();
+  await settle(80);
+  const msg = viewerOf(w).querySelector("[role=alert]");
+  assert.ok(msg, "an error is shown, not a silent nothing");
+  assert.match(msg.textContent, /Could not open this photo: photo-unavailable: fetch-403/);
+  fail = false;
+  viewerOf(w).querySelector("[data-pv-retry]").click();
+  await settle(80);
+  assert.ok(viewerOf(w).querySelector(".photo-viewer-img"), "the retry showed the photo");
+  assert.equal(viewerOf(w).querySelector("[role=alert]"), null);
+});
+
+maybe("an old server without the preview routes gives a visible note, and photos still open or explain why not", async () => {
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => bigDetail() }));
+  await openJob(w);
+  await openStage(w, "pre");
+  const note = w.document.querySelector("[data-photo-note]");
+  assert.ok(note, "the section says previews could not load");
+  assert.match(note.textContent, /30 previews could not load \(this server version has no photo previews yet\)/);
+  const tiles = w.document.querySelectorAll('details[data-photo-section="pre"] .photo-tile');
+  assert.equal(tiles.length, 30, "the photos are still listed and tappable");
+  assert.match(tiles[0].textContent, /pre-1\.jpg/);
+  tiles[0].click();
+  await settle(80);
+  assert.match(viewerOf(w).querySelector("[role=alert]").textContent, /no photo previews yet/);
+  w.document.querySelector("[data-pv-close]").click();
+  await settle(80);
+  w.document.querySelector('details[data-photo-section="pre"]').open = false;
+  w.document.querySelector('details[data-photo-section="pre"]').dispatchEvent(new w.Event("toggle"));
+  await settle(60);
+  await openStage(w, "pre");
+  assert.ok(w.document.querySelector("[data-photo-note]"), "reopening retries and reports again");
+});
+
+maybe("one preview that fails marks only that tile, and the rest still show", async () => {
+  const { w } = await boot(photoRoutes({ "/api/jobs/photo-thumbs": (body) => ({ status: 200, ok: true, photos: body.ids.map((id, i) => id === "PRE_PHOTO_002" ? { id, ok: false, reason: "no-thumbnail" } : { id, ok: true, mimeType: "image/jpeg", contentBase64: "QUJD" }) }) }));
+  await openJob(w);
+  await openStage(w, "pre");
+  const tiles = w.document.querySelectorAll('details[data-photo-section="pre"] .photo-tile');
+  assert.ok(tiles[0].querySelector("img"));
+  assert.equal(tiles[1].querySelector("img"), null);
+  assert.match(tiles[1].textContent, /pre-2\.jpg/);
+  assert.match(w.document.querySelector("[data-photo-note]").textContent, /1 preview could not load \(no-thumbnail\)/);
 });
