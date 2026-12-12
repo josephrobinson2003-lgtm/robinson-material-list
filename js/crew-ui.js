@@ -2,7 +2,7 @@ import { unconfiguredBackend } from "./backend.js";
 import { clearDeviceConfig, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
-import { jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook } from "./jobs.js";
+import { jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
 import { photoManifest, planPhoto, uploadPhoto, STAGES } from "./job-photos.js";
 import { contractorFolderForClient, jobFolderName } from "./photo-paths.js";
 import { photoServiceStatus } from "./photo-backend.js";
@@ -36,6 +36,7 @@ let jobMessage = "";
 let canEditJobs = false;
 let serverJobIds = null;
 let openJobId = "";
+let scopeSeq = 0;
 let jobDetail = null;
 let scheduleView = { matched: [], flagged: [], reason: "" };
 let scheduleLoaded = false;
@@ -133,7 +134,7 @@ function fillJobList() {
   if (!select || select.tagName !== "SELECT") return;
   const previousId = select.value;
   const previousOpt = select.selectedOptions && select.selectedOptions[0];
-  const previousAddress = previousOpt ? (previousOpt.getAttribute("data-address") || previousOpt.textContent || "") : "";
+  const previousAddress = previousId && previousOpt ? (previousOpt.getAttribute("data-address") || previousOpt.textContent || "") : "";
   const choices = jobsForMaterials(jobs, serverJobIds);
   select.innerHTML = '<option value="">Choose a job</option>' + choices.map((job) => {
     const extra = job.client ? " — " + job.client : "";
@@ -879,8 +880,7 @@ function draw() {
   $("ph_files").addEventListener("change", (event) => addFiles(event.target.files));
   $("scope_find").addEventListener("click", () => findScopeFromHere());
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
-    openJobId = button.getAttribute("data-scope-job") || "";
-    findScopeByJob(openJobId);
+    pickScopeJob(button.getAttribute("data-scope-job") || "");
   }));
   root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
@@ -1153,6 +1153,7 @@ function jobButtons() {
 function listBlock(kind) {
   const lists = ((jobDetail && jobDetail.lists) || []).filter((row) => (row.listKind === "trim" ? "trim" : "materials") === kind);
   const title = kind === "trim" ? "Trim list" : "Materials list";
+  if (!lists.length && jobDetail && jobDetail.listsFailed) return "<h3>" + title + "</h3><p>Could not load.</p>";
   if (!lists.length) return "<h3>" + title + "</h3><p>No " + (kind === "trim" ? "trim" : "materials") + " list saved for this job yet.</p>";
   return "<h3>" + title + "</h3>" + lists.map((row) => {
     const lines = (row.items || []).map((item) => "<li>" + esc(item.name) + " — " + esc(item.qty) + " " + esc(item.unit || "ea") + "</li>").join("");
@@ -1182,9 +1183,15 @@ function jobDetailHtml() {
     : (visits.length
       ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? formatChicagoLabel(row.start) : "") + "</p>").join("")
       : "<p>Nothing on the calendar matches this job.</p>");
-  return `<section class="card"><h2>${esc(label)}</h2>
+  if (jobDetail && jobDetail.loading) {
+    return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
-    ${jobDetail && jobDetail.note ? "<p>" + esc(jobDetail.note) + "</p>" : ""}
+    <p><b>Opening this job…</b> Loading its scope, lists, proposals and calendar from the server.</p>
+  </section>`;
+  }
+  return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
+    <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
     ${listBlock("materials")}
     ${listBlock("trim")}
     <h3>Proposals</h3>
@@ -1287,7 +1294,7 @@ async function refreshSchedule() {
 }
 
 async function loadJobDetail(jobId) {
-  jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "" };
+  jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false };
   const config = readDeviceConfig(localStorage);
   if (!config.configured) {
     jobDetail.note = "Connect the server to see this job's lists on every phone.";
@@ -1300,6 +1307,9 @@ async function loadJobDetail(jobId) {
       callBackend("/api/jobs/schedule", {})
     ]);
     if (lists.signedOut || files.signedOut || schedule.signedOut) return;
+    const failures = { lists: serverFailure(lists), files: serverFailure(files) };
+    jobDetail.listsFailed = !!failures.lists;
+    jobDetail.note = jobDetailNote(failures);
     jobDetail.lists = (lists.data && lists.data.lists) || [];
     jobDetail.files = (files.data && files.data.files) || [];
     jobDetail.proposalReason = (files.data && files.data.reason) || "";
@@ -1311,7 +1321,8 @@ async function loadJobDetail(jobId) {
       };
     }
   } catch {
-    jobDetail.note = "The server did not answer.";
+    jobDetail.listsFailed = true;
+    jobDetail.note = "The server did not answer. Tap the job again to retry.";
   }
 }
 
@@ -1345,7 +1356,34 @@ async function findScopeByJob(jobId) {
   await loadScope({ jobId: jobId });
 }
 
-async function loadScope(query) {
+function scrollToJobDetail() {
+  const card = $("job_detail_card");
+  if (card && typeof card.scrollIntoView === "function") {
+    try { card.scrollIntoView({ block: "start", behavior: "smooth" }); } catch { card.scrollIntoView(); }
+  }
+}
+
+/** Tapping a job answers at once: the job's card opens in view with a loading line, then fills in. */
+async function pickScopeJob(jobId) {
+  openJobId = jobId;
+  scopeView = null;
+  scopeMessage = "Opening this job…";
+  jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true };
+  const mine = ++scopeSeq;
+  try {
+    draw(); show("scope"); scrollToJobDetail();
+    await loadScope({ jobId }, mine);
+  } catch (err) {
+    if (mine !== scopeSeq) return;
+    scopeMessage = "Could not open this job: " + ((err && err.message) || "unexpected error") + ".";
+    jobDetail = { jobId, lists: [], files: [], note: scopeMessage, proposalReason: "", listsFailed: true };
+    try { draw(); show("scope"); } catch { /* the message above is already in state */ }
+  }
+  if (mine === scopeSeq) scrollToJobDetail();
+}
+
+async function loadScope(query, seq) {
+  const mine = seq || ++scopeSeq;
   const config = readDeviceConfig(localStorage);
   if (!config.configured) {
     scopeView = null;
@@ -1356,6 +1394,7 @@ async function loadScope(query) {
   }
   try {
     const remote = await callBackend("/api/scope", query);
+    if (mine !== scopeSeq) return;
     if (remote.signedOut) {
       scopeView = null;
       scopeMessage = signedOutMessage;
@@ -1363,20 +1402,26 @@ async function loadScope(query) {
       show("scope");
       return;
     }
+    const failure = serverFailure(remote);
     const scope = remote.data && remote.data.scope;
     if (scope && scope.tasks && scope.tasks.length) {
       scopeView = { jobId: scope.jobId, address: scope.address, tasks: scope.tasks };
       scopeMessage = "Matched " + scope.address + ".";
       if (scope.jobId) openJobId = scope.jobId;
+    } else if (failure) {
+      scopeView = null;
+      scopeMessage = "Could not check this job's scope (" + failure + "). Tap the job again to retry.";
     } else {
       scopeView = null;
       scopeMessage = "No bid scope for this job.";
     }
   } catch (err) {
+    if (mine !== scopeSeq) return;
     scopeView = null;
-    scopeMessage = "No bid scope for this job. The server did not answer.";
+    scopeMessage = "Could not check this job's scope. The server did not answer.";
   }
   if (openJobId) await loadJobDetail(openJobId);
+  if (mine !== scopeSeq) return;
   draw(); show("scope");
 }
 

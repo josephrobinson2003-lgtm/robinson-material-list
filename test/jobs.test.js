@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { materialPayload } from "../js/device-config.js";
 import { jobIdForLabel } from "../js/ids.js";
-import { emptyJobBook, jobsForMaterials, mergeServerJobs, publicJob, rememberJob } from "../js/jobs.js";
+import { emptyJobBook, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure } from "../js/jobs.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
@@ -56,4 +56,33 @@ test("server jobs replace the same id and the materials picker uses that list", 
   assert.equal(jobsForMaterials(typed).length, 2);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", latitude: 38 }).latitude, undefined);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "archived" }).status, "archived");
+});
+
+test("a failed or unreadable server answer is named, not shown as an empty job", () => {
+  assert.equal(serverFailure({ ok: true, status: 200, data: { status: 200, lists: [] } }), "");
+  assert.equal(serverFailure({ ok: false, status: 502, data: { error: "server-error", status: 502 } }), "server-error");
+  assert.equal(serverFailure({ ok: false, status: 500, data: {} }), "status 500");
+  assert.equal(serverFailure({ ok: true, status: 200, data: {} }), "unreadable answer");
+  assert.equal(serverFailure({ ok: true, status: 200 }), "unreadable answer");
+  assert.equal(serverFailure(null), "no answer");
+  assert.equal(jobDetailNote({ lists: "", files: "" }), "");
+  assert.match(jobDetailNote({ lists: "server-error", files: "" }), /Could not load the saved lists \(server-error\)\. Tap the job again to retry\./);
+  assert.match(jobDetailNote({ lists: "x", files: "y" }), /saved lists \(x\) or the proposals \(y\)/);
+});
+
+test("tapping a scope job opens its card at once, scrolls to it, and reports failures", () => {
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /pickScopeJob\(button\.getAttribute\("data-scope-job"\)/);
+  assert.match(ui, /id="job_detail_card"/);
+  assert.match(ui, /Opening this job…/);
+  assert.match(ui, /scrollToJobDetail\(\)/);
+  assert.match(ui, /Could not open this job: /);
+  assert.match(ui, /Could not check this job's scope/);
+  assert.match(ui, /if \(mine !== scopeSeq\) return;/);
+  assert.equal(/findScopeByJob\(openJobId\)/.test(ui), false);
+});
+
+test("refreshing the job picker does not add a second Choose a job row", () => {
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /const previousAddress = previousId && previousOpt \?/);
 });

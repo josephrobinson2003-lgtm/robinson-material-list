@@ -82,3 +82,23 @@ export function saveJobBook(book, storage = globalThis.localStorage) {
   storage.setItem(JOBS_KEY, JSON.stringify({ jobs: (book.jobs || []).map(publicJob) }));
   return true;
 }
+
+/** Why a server answer cannot be used, in a few plain words. "" means the answer is fine.
+ * An empty or unreadable body counts as a failure (for example a Google sign-in page instead of JSON). */
+export function serverFailure(remote) {
+  if (!remote) return "no answer";
+  const data = remote.data;
+  if (data && data.error) return String(data.error);
+  if (remote.ok === false) return remote.status ? "status " + remote.status : "no answer";
+  if (!data || typeof data !== "object" || !Object.keys(data).length) return "unreadable answer";
+  return "";
+}
+
+/** One line for the job card when the server could not load part of a job. "" when nothing failed. */
+export function jobDetailNote(failures) {
+  const parts = [];
+  if (failures && failures.lists) parts.push("the saved lists (" + failures.lists + ")");
+  if (failures && failures.files) parts.push("the proposals (" + failures.files + ")");
+  if (!parts.length) return "";
+  return "Could not load " + parts.join(" or ") + ". Tap the job again to retry.";
+}
