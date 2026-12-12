@@ -1,15 +1,20 @@
 # Job photos
 
-Photos stay in Joe's existing OneDrive, in a top-level folder named Job Photos.
-That folder is separate from Accounting. The app does not create the folder and
-does not store a Microsoft token.
+New photos go in the job's own folder, in a subfolder named Photos.
+That tree is separate from Accounting. The app does not store a Microsoft token.
+Missing job, Photos, and stage folders are created on upload.
 
 ```
-Job Photos / Contractor / Job address / Rough-In | Trim | Finished / file
+Desktop/Robinson Electrical/Jobs / Contractor / Street, City / Photos / Rough-In | Trim | Finished / file
 ```
 
-The phone offers BluSky, Scout Roe Construction, Horn Restoration, and Other.
-The server can list additional contractor folders that already exist under Job Photos.
+The contractor folder comes from the job's client on the Jobs sheet.
+A blank client uses Homeowners. The folder names are the ones already on
+OneDrive (BluSky, not "BluSky Restoration"). Illinois cities keep a trailing " IL".
+State and ZIP are not part of the folder name.
+
+Photos already under the old Job Photos folder still show. They are not moved
+until someone runs the one-time migration in the Apps Script editor.
 
 Employees do not sign in to Microsoft. They sign in to this app. The phone
 calls only the private backend. Joe signs in to Microsoft once, on that
@@ -52,8 +57,9 @@ id. A client-supplied path or file name is not used as the storage location.
    whole drive if a narrower choice is available.
 2. Sign in once as Joe and store the refresh token in the server's secret
    store. Do not put it in this repo, the phone app, or GitHub.
-3. The server must check every path with the same rule as `js/photo-paths.js`:
-   the first folder is Job Photos, then a contractor, a job address, and
-   Rough-In, Trim, or Finished. Reject Accounting and any `..` segment.
+3. The server must check every path with the same rule as `js/photo-paths.js`.
+   New files must be under `Desktop/Robinson Electrical/Jobs/<known contractor>/<job>/Photos/Rough-In|Trim|Finished`.
+   Reads may also use the old `Job Photos/<contractor>/<job>/Rough-In|Trim|Finished` path.
+   Reject Accounting and any `..` segment.
 4. Set the server's photo connection to configured only after that token works.
    Leave it unset until then. The phone has no switch that turns this on.

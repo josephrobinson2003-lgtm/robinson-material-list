@@ -170,8 +170,9 @@ test("material save drops billing rates and photo paths cannot leave Job Photos"
   assert.equal(graphDown.status, 502);
   assert.equal(graphDown.acknowledged, undefined);
   assert.equal(named.fileName, "123 Main St - Rough-In - 2026-11-01 - abc12345.jpg");
-  assert.equal(named.path.startsWith("Job Photos/BluSky/123 Main St/Rough-In/"), true);
-  assert.equal(deps.data.graphCalls[0], named.path);
+  assert.equal(named.path, "Desktop/Robinson Electrical/Jobs/BluSky/123 Main St/Photos/Rough-In/" + named.fileName);
+  assert.equal(deps.data.graphCalls.filter((call) => call === named.path).length, 1);
+  assert.equal(deps.data.graphCalls.includes("Desktop/Robinson Electrical/Jobs/BluSky"), true);
   const offline = logic.handleRequest({
     method: "POST",
     path: "/api/job-photos/contractors",
@@ -673,4 +674,105 @@ test("calendar sync uses the trim list only when the event says trim and never g
   assert.equal(live.ok, true);
   assert.equal(live.matched.length, 2);
   assert.equal(live.flagged.length, 2);
+});
+
+test("photo paths follow the Jobs folder tree and the migration does not guess", () => {
+  assert.equal(logic.contractorFolderForClient("BluSky Restoration").folder, "BluSky");
+  assert.equal(logic.contractorFolderForClient("  ").folder, "Homeowners");
+  assert.equal(logic.contractorFolderForClient("homeowner").folder, "Homeowners");
+  assert.equal(logic.contractorFolderForClient("PuroClean").folder, "PuroClean");
+  assert.equal(logic.contractorFolderForClient("Togadere Properties").folder, "Togadere Properties");
+  assert.equal(logic.contractorFolderForClient("Pleasant Valley").ok, false);
+  assert.equal(logic.jobFolderName("2933 Mockingbird Dr, St. Charles, MO 63301").value, "2933 Mockingbird Dr, St. Charles");
+  assert.equal(logic.jobFolderName("714 Albers Ln, Bethalto, IL 62010").value, "714 Albers Ln, Bethalto IL");
+  assert.equal(logic.jobFolderName("405 Sue-Andra Dr, Collinsville IL").value, "405 Sue-Andra Dr, Collinsville IL");
+  assert.equal(logic.resolveJobFolder("6 Crestwyck Ct, Lake Saint Louis, MO 63367", ["6 Crestwyck Ct, Lake St. Louis"]).value, "6 Crestwyck Ct, Lake St. Louis");
+  assert.equal(logic.assertInsideJobPhotos("Job Photos/Other/99 Oak/Finished/99 Oak - Finished - 2026-11-01 - abc12345.jpg").ok, true);
+  assert.equal(logic.assertNewJobPhotoPath("Job Photos/BluSky/123 Main St/Rough-In/a.jpg").ok, false);
+  assert.equal(logic.assertInsideJobPhotos("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs").ok, true);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Accounting").ok, false);
+  assert.equal(logic.assertPhotoListPath("Desktop/Robinson Electrical/Jobs/Not A Contractor").ok, false);
+
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const jobs = [{
+    jobId: "job_mockingbird",
+    address: "2933 Mockingbird Dr, St. Charles, MO 63301",
+    client: "BluSky Restoration",
+    status: "active"
+  }, {
+    jobId: "job_home",
+    address: "1002 Barton St, St. Louis, MO 63104",
+    client: "",
+    status: "active"
+  }, {
+    jobId: "job_barton_scout",
+    address: "1002 Barton St, St. Louis, MO 63104",
+    client: "Scout Roe Construction",
+    status: "active"
+  }];
+  const deps = memoryDeps({ employees: ada.directory, graph: true });
+  deps.listJobs = () => jobs;
+  const saved = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Horn%20Restoration/jobs/wrong/stages/rough-in",
+    token: "ada-token-12345678",
+    body: { jobId: "job_mockingbird", dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(saved.status, 202);
+  assert.equal(saved.path, "Desktop/Robinson Electrical/Jobs/BluSky/2933 Mockingbird Dr, St. Charles/Photos/Rough-In/2933 Mockingbird Dr, St. Charles - Rough-In - 2026-12-12 - abc12345.jpg");
+  const home = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/BluSky/jobs/1002%20Barton%20St/stages/trim",
+    token: "ada-token-12345678",
+    body: { jobId: "job_home", dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(home.status, 202);
+  assert.equal(home.path.startsWith("Desktop/Robinson Electrical/Jobs/Homeowners/1002 Barton St, St. Louis/Photos/Trim/"), true);
+  const unknown = logic.handleRequest({
+    method: "POST",
+    path: "/api/job-photos/contractors/Acme%20Roofing/jobs/9%20Pine/stages/finished",
+    token: "ada-token-12345678",
+    body: { dateStamp: "2026-12-12", uniqueId: "abc12345", contentBase64: "/9j/2Q==" }
+  }, deps);
+  assert.equal(unknown.status, 400);
+  assert.equal(unknown.error, "unmatched-contractor");
+
+  const legacy = [
+    { contractor: "BluSky", job: "2933 Mockingbird Dr, St. Charles", stage: "Rough-In", files: [{ id: "file-1", name: "panel.jpg" }] },
+    { contractor: "Other", job: "1002 Barton St, St. Louis", stage: "Trim", files: [{ id: "file-2", name: "trim.jpg" }] },
+    { contractor: "Horn Restoration", job: "7 Taylor Estates, St. Louis", stage: "Finished", files: [{ id: "file-3", name: "done.jpg" }] },
+    { contractor: "BluSky", job: "2933 Mockingbird Dr, St. Charles", stage: "Notes", files: [{ id: "file-4", name: "note.jpg" }] }
+  ];
+  const calls = [];
+  const plan = logic.planJobPhotoMigration(legacy, jobs);
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.applied, false);
+  assert.equal(plan.moves.length, 1);
+  assert.equal(plan.moves[0].to, "Desktop/Robinson Electrical/Jobs/BluSky/2933 Mockingbird Dr, St. Charles/Photos/Rough-In/panel.jpg");
+  assert.equal(plan.moves[0].jobId, "job_mockingbird");
+  assert.equal(plan.ambiguous.length, 1);
+  assert.equal(plan.ambiguous[0].job, "1002 Barton St, St. Louis");
+  assert.equal(plan.unmatched.some((row) => row.job === "7 Taylor Estates, St. Louis"), true);
+  assert.equal(plan.unmatched.some((row) => row.reason === "unknown-stage"), true);
+  const lines = logic.jobPhotoMigrationLines(plan).join("\n");
+  assert.match(lines, /DRY RUN/);
+  assert.match(lines, /UNMATCHED/);
+  assert.match(lines, /AMBIGUOUS/);
+  assert.equal(/MOVED/.test(lines), false);
+  const refused = logic.applyJobPhotoMigration(plan, {
+    graphMove(move) { calls.push(move); return { id: "moved" }; },
+    graphEnsureFolder(path) { calls.push(path); }
+  }, false);
+  assert.equal(refused.reason, "confirm-required");
+  assert.equal(calls.length, 0);
+  const applied = logic.applyJobPhotoMigration(plan, {
+    graphMove(move) { calls.push(move); return { id: "moved" }; },
+    graphEnsureFolder(path) { calls.push(path); }
+  }, true);
+  assert.equal(applied.applied, true);
+  assert.equal(applied.moved.length, 1);
+  assert.equal(calls[1].to, plan.moves[0].to);
+  assert.equal(applied.moved.some((row) => String(row.to).indexOf("Taylor") !== -1), false);
+  assert.equal(applied.moved.some((row) => String(row.to).indexOf("Barton") !== -1), false);
 });

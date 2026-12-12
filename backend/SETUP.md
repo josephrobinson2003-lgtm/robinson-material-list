@@ -57,7 +57,7 @@ Employees never sign in to Microsoft. This registration is for Joe, once.
 3. Redirect URI, platform Web: `https://script.google.com/macros/d/SCRIPT_ID/usercallback`. SCRIPT_ID is the Apps Script project id from Project Settings, not the web app deployment id.
 4. Certificates and secrets, New client secret. Put the client id and secret in the Script Properties from step 2. Do not commit them.
 5. API permissions, Microsoft Graph, delegated `Files.ReadWrite` and `offline_access`. Grant admin consent if the portal offers it.
-6. A personal Microsoft account cannot limit `Files.ReadWrite` to one folder in the portal. The script still refuses every path that is not under `Job Photos`, and it refuses delete and rename. That path check is the guard.
+6. A personal Microsoft account cannot limit `Files.ReadWrite` to one folder in the portal. The script still refuses every path that is not a job photo path, and it refuses delete and rename. New photos must be under `Desktop/Robinson Electrical/Jobs/<contractor>/<job>/Photos`. Reads may also use the old `Job Photos` folder. Accounting stays blocked. That path check is the guard.
 7. Open `WEB_APP_URL?adminKey=YOUR_ADMIN_KEY` while signed in to the company Google account. Choose "Authorize Microsoft once" and sign in as the Microsoft account that owns Job Photos.
 8. The page should say Microsoft connected. The refresh token is stored by the OAuth2 library in Script Properties.
 
@@ -151,3 +151,28 @@ Joe's jobs live on his personal calendar, `josephrobinson2003@gmail.com`, in Ame
 An event is attached to a job only when its title or notes contain exactly one saved job address. If the same text also contains the word `trim`, the trim list is written into the event; otherwise the materials list is. The address has to match the saved spelling (`St` and `Street` are not treated as the same). Two addresses, or `trim` with no address, are flagged in the app and left unchanged. A personal event with neither an address nor `trim` is ignored.
 
 PTO is unchanged: a request is still written straight onto the company calendar as scheduled. There is no pending or approval step.
+
+## 13. Job photos inside each job folder
+
+New photos are saved at:
+
+`Desktop/Robinson Electrical/Jobs/<Contractor>/<Street, City>/Photos/<Rough-In|Trim|Finished>/<file>`
+
+The subfolder name is `Photos`. The contractor folder is chosen from the Jobs sheet `client` column. A blank client uses `Homeowners`. `BluSky Restoration` uses the existing folder `BluSky`. Any other client must match a folder name exactly (ignoring capital letters). A client that does not match is not given a new contractor folder.
+
+Paste these files over the ones in the Apps Script project, then deploy a new web app version:
+
+- `Logic.js`
+- `Code.js`
+- `Graph.js`
+
+`Store.js`, `MakeToken.js`, and `appsscript.json` do not change for this. No new OAuth scope was added. Do not run the migration as part of deploy.
+
+Older photos under `Job Photos` still show. To move them, after the new version is deployed:
+
+1. In the Apps Script editor, select `migrateJobPhotosDryRun` and Run.
+2. Open Executions, or View > Execution log. It lists `MOVE`, `UNMATCHED`, and `AMBIGUOUS` lines. It does not move files.
+3. Fix any unmatched client on the Jobs sheet, or leave those photos where they are. Do not guess a folder for them.
+4. When the listing is right, select `migrateJobPhotosApply` and Run it with the argument `true` (`migrateJobPhotosApply(true)`). Running it with no argument only repeats the dry run.
+
+The web app never calls either function.

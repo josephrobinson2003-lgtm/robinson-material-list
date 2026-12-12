@@ -3,7 +3,8 @@ import { clearDeviceConfig, materialPayload, postBackend, readDeviceConfig, save
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
 import { jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook } from "./jobs.js";
-import { photoManifest, planPhoto, uploadPhoto, STAGES, KNOWN_CONTRACTORS } from "./job-photos.js";
+import { photoManifest, planPhoto, uploadPhoto, STAGES } from "./job-photos.js";
+import { contractorFolderForClient, jobFolderName } from "./photo-paths.js";
 import { photoServiceStatus } from "./photo-backend.js";
 import { armTracking, geofenceCapabilities, getNativeGeofence, requestNativeLocation, suggestJobFromFix } from "./native-bridge.js";
 import { addressPinsFromServer, combinePins } from "./geofence-policy.js";
@@ -648,15 +649,15 @@ function draw() {
       ${serverCard()}
     </section>
     <section id="photos_panel" class="crew" hidden>
-      <p class="pilot">${photosConnected ? "Job photos upload to Joe's Job Photos folder." : "Job photos are not connected."} Employees do not sign in to Microsoft.</p>
+      <p class="pilot">${photosConnected ? "Job photos upload into that job's Photos folder." : "Job photos are not connected."} Employees do not sign in to Microsoft.</p>
       <div class="statusline"><b>${photosConnected ? "Connected" : "Not connected"}</b><span>${photosConnected ? "Tap Upload to send the photos saved on this phone. Copies stay on the phone." : "Joe connects the private photo server once. Browsing and upload stay off until then. Pictures you pick stay on this phone."}</span></div>
       <section class="card"><h2>Look up a past job</h2>
-        <p class="hint">Contractor, then job address, then Rough-In, Trim, or Finished. No photos are loaded while the server is off. Nothing here can be deleted or renamed.</p>
-        <p id="ph_browse">${esc(auth.reason === "not-connected" ? "Past photos are not loaded." : "")}</p>
+        <p class="hint">Pick the job. Its client on the shared list chooses the contractor folder. Rough-In, Trim, or Finished stays inside Photos. Older photos still in Job Photos keep showing until they are moved. Nothing here can be deleted or renamed.</p>
+        <p id="ph_browse">${esc(auth.reason === "not-connected" ? "Past photos are not loaded." : photoPlaceLine())}</p>
       </section>
       <section class="card"><h2>Add photos</h2>
         <div class="fields">
-          <div class="full"><label class="f" for="ph_contractor">Contractor</label><select class="t" id="ph_contractor">${KNOWN_CONTRACTORS.map((name) => '<option value="' + esc(name) + '">' + esc(name) + "</option>").join("")}</select></div>
+          <div class="full"><p class="hint">${esc(photoPlaceLine())}</p></div>
           <div class="full"><label class="f" for="ph_job">Job address</label><input class="t" id="ph_job" list="shared_jobs" value="${esc(state.jobDraft)}"></div>
           <div class="full"><label class="f" for="ph_stage">Stage</label><select class="t" id="ph_stage">${STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("")}</select></div>
         </div>
@@ -961,7 +962,8 @@ function photoTransport() {
       const remote = await callBackend(route, {
         contentBase64: bytesToBase64(bytes),
         dateStamp: photoDateStamp(photo),
-        uniqueId: String(photo.photoId).slice(-8)
+        uniqueId: String(photo.photoId).slice(-8),
+        jobId: photo.jobId
       });
       return remote && remote.ok ? remote.data : { acknowledged: false };
     }
@@ -1570,8 +1572,34 @@ async function suggestJob(tab) {
   draw(); show(tab);
 }
 
+function photoJob() {
+  if (!state.jobConfirmed || !state.jobDraft) return null;
+  const label = state.jobDraft;
+  const id = jobIdForLabel(label);
+  const saved = (jobs.jobs || []).find((item) => item.jobId === id || item.jobLabel === label);
+  return {
+    jobId: (saved && saved.jobId) || id,
+    jobLabel: (saved && saved.jobLabel) || label,
+    client: saved && saved.client ? saved.client : "",
+    confirmed: true
+  };
+}
+
+function photoPlaceLine() {
+  const job = photoJob();
+  if (!job) return "Confirm a job. Photos are filed from that job's client.";
+  const mapped = contractorFolderForClient(job.client);
+  if (!mapped.ok) return "Client \"" + job.client + "\" is not a contractor folder. The photo stays on this phone. It is not filed under a guessed name.";
+  const folder = jobFolderName(job.jobLabel);
+  if (!folder.ok) return "This address cannot be used as a folder name.";
+  if (mapped.source === "no-contractor") {
+    return "Photos go in Jobs / Homeowners / " + folder.value + " / Photos. This job has no contractor.";
+  }
+  return "Photos go in Jobs / " + mapped.folder + " / " + folder.value + " / Photos.";
+}
+
 async function addFiles(fileList) {
-  const job = state.jobConfirmed ? { jobId: jobIdForLabel(state.jobDraft), jobLabel: state.jobDraft, confirmed: true } : null;
+  const job = photoJob();
   const stage = $("ph_stage").value;
   if (!job) {
     photoMessage = "Confirm the job before adding photos.";
@@ -1584,7 +1612,6 @@ async function addFiles(fileList) {
     const planned = await planPhoto({
     employeeId: state.employeeId,
     job,
-    contractor: $("ph_contractor").value,
     stageId: stage,
     bytes,
     addedAt: new Date(),
