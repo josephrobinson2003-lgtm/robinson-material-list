@@ -46,6 +46,7 @@ export async function planPhoto({ employeeId, job, contractor, stageId, bytes, a
     dateStamp,
     contractor: mapped.folder,
     client,
+    filed: job.status === "filed",
     jobFolder: place.value,
     jobId: job.jobId,
     jobLabel: job.jobLabel,
@@ -78,7 +79,8 @@ export async function uploadPhoto(photo, transport) {
     client: photo.client != null ? photo.client : photo.contractor,
     jobAddress: photo.jobFolder || photo.jobLabel,
     stageLabel: photo.stageLabel,
-    fileName: photo.fileName
+    fileName: photo.fileName,
+    filed: !!photo.filed
   });
   if (!placed.ok) {
     return { ok: false, photo: { ...photo, status: "saved-on-phone", lastError: placed.reason, bytesKeptLocally: true }, reason: placed.reason };

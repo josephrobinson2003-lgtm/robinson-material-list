@@ -2,7 +2,7 @@ import { unconfiguredBackend } from "./backend.js";
 import { clearDeviceConfig, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
-import { jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
+import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
 import { photoManifest, planPhoto, uploadPhoto, STAGES } from "./job-photos.js";
 import { contractorFolderForClient, jobFolderName } from "./photo-paths.js";
 import { photoServiceStatus } from "./photo-backend.js";
@@ -166,7 +166,7 @@ async function refreshSharedJobs() {
   try {
     const remote = await callBackend("/api/jobs", {});
     if (!remote.ok || !remote.data || !Array.isArray(remote.data.jobs)) return false;
-    serverJobIds = remote.data.jobs.map((job) => job.jobId);
+    serverJobIds = remote.data.jobs.filter((job) => job.status !== "filed").map((job) => job.jobId);
     canEditJobs = remote.data.canEdit === true;
     jobs = mergeServerJobs(jobs, remote.data.jobs);
     saveJobBook(jobs);
@@ -744,14 +744,14 @@ function draw() {
       </section>
     </section>
     <section id="scope_panel" class="crew" hidden>
-      <p class="pilot">The job's bid tasks, material lists, and proposal links. Task prices are not shown.</p>
-      <section class="card"><h2>Scope</h2>
-        <p class="hint">${esc(scopeMessage || "Find the bid from where you are, or pick the job.")}</p>
+      <p class="pilot">Each contractor's jobs, with the proposal, photos, materials, and T&amp;M in one place. Task prices are not shown.</p>
+      <section class="card"><h2>Jobs</h2>
+        <p class="hint">${esc(scopeMessage || "Open a contractor, then pick the job.")}</p>
         ${scopeHtml()}
         <div class="actions">
           <button type="button" class="btn secondary" id="scope_find">Find bid from where I am</button>
         </div>
-        <h3>Or pick a job</h3>
+        <h3>Contractors</h3>
         <div id="scope_jobs">${jobButtons()}</div>
       </section>
       ${jobDetailHtml()}
@@ -882,6 +882,9 @@ function draw() {
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
     pickScopeJob(button.getAttribute("data-scope-job") || "");
   }));
+  root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
+  root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
+  if ($("job_photo_upload")) $("job_photo_upload").addEventListener("click", () => uploadJobStagePhotos($("job_photo_files") && $("job_photo_files").files));
   root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
   if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
@@ -1141,20 +1144,37 @@ function scopeHtml() {
   }).join("") + "</ol>";
 }
 
+function photoStageHtml() {
+  const photos = (jobDetail && jobDetail.photos) || {};
+  const blocks = STAGES.map((stage) => {
+    const rows = photos[stage.id] || [];
+    const list = rows.length
+      ? rows.map((row) => "<p>" + esc(row.name || "Photo") + "</p>").join("")
+      : "<p>No " + esc(stage.label) + " photos yet.</p>";
+    return "<h3>" + esc(stage.label) + " photos</h3>" + list;
+  }).join("");
+  return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">Upload to this job</button></div>';
+}
+
 function jobButtons() {
-  const rows = jobsForMaterials(jobs, serverJobIds);
-  if (!rows.length) return "<p>No jobs on the shared list yet.</p>";
-  return rows.map((job) => {
-    const who = job.client ? " — " + job.client : "";
-    return '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel + who) + "</button>";
+  const shared = (jobs.jobs || []).filter((job) => job.source === "server" || serverJobIds.indexOf(job.jobId) !== -1);
+  const groups = groupJobsByContractor(shared.length ? shared : (jobs.jobs || []));
+  if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
+  return groups.map((group) => {
+    const open = openJobId && group.active.concat(group.filed).some((job) => job.jobId === openJobId);
+    const active = group.active.map((job) => '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>").join("") || "<p>No active jobs.</p>";
+    const filed = group.filed.length
+      ? '<details><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map((job) => '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>").join("") + "</details>"
+      : "";
+    return '<details' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + filed + "</details>";
   }).join("");
 }
 
 function listBlock(kind) {
-  const lists = ((jobDetail && jobDetail.lists) || []).filter((row) => (row.listKind === "trim" ? "trim" : "materials") === kind);
-  const title = kind === "trim" ? "Trim list" : "Materials list";
+  const lists = ((jobDetail && jobDetail.lists) || []).filter((row) => (row.listKind === "trim" || row.listKind === "tm" ? row.listKind : "materials") === kind);
+  const title = kind === "trim" ? "Trim list" : (kind === "tm" ? "T&M" : "Materials list");
   if (!lists.length && jobDetail && jobDetail.listsFailed) return "<h3>" + title + "</h3><p>Could not load.</p>";
-  if (!lists.length) return "<h3>" + title + "</h3><p>No " + (kind === "trim" ? "trim" : "materials") + " list saved for this job yet.</p>";
+  if (!lists.length) return "<h3>" + title + "</h3><p>No " + (kind === "trim" ? "trim" : (kind === "tm" ? "T&M" : "materials")) + " list saved for this job yet.</p>";
   return "<h3>" + title + "</h3>" + lists.map((row) => {
     const lines = (row.items || []).map((item) => "<li>" + esc(item.name) + " — " + esc(item.qty) + " " + esc(item.unit || "ea") + "</li>").join("");
     const who = [row.date, row.employeeName].filter(Boolean).join(" · ");
@@ -1167,16 +1187,33 @@ function jobDetailHtml() {
   const job = (jobs.jobs || []).find((item) => item.jobId === openJobId);
   const label = (job && job.jobLabel) || (scopeView && scopeView.address) || "This job";
   const files = (jobDetail && jobDetail.files) || [];
+  const proposalFailed = jobDetail && jobDetail.proposalReason && jobDetail.proposalReason !== "none" && jobDetail.proposalReason !== "not-connected";
   const proposalNote = jobDetail && jobDetail.proposalReason === "not-connected"
-    ? "<p>Proposal files are not connected yet.</p>"
-    : (files.length
-      ? files.map((file) => {
-        const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
-        return href
-          ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
-          : "<p>" + esc(file.name) + "</p>";
-      }).join("")
-      : "<p>No proposal file name matches this job.</p>");
+    ? "<p>Proposal lookup is not connected. The server has not signed in to OneDrive.</p>"
+    : (proposalFailed
+      ? "<p>Proposal lookup failed (" + esc(jobDetail.proposalReason) + "). Tap the job again to retry.</p>"
+      : (files.length
+        ? files.map((file) => {
+          const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
+          return href
+            ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
+            : "<p>" + esc(file.name) + "</p>";
+        }).join("")
+        : "<p>No proposal was found for this job.</p>"));
+  const tmFiles = (jobDetail && jobDetail.tmFiles) || [];
+  const tmFileNote = tmFiles.length
+    ? tmFiles.map((file) => {
+      const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
+      return href
+        ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
+        : "<p>" + esc(file.name) + "</p>";
+    }).join("")
+    : "<p>No T&amp;M file is in this job's folder yet.</p>";
+  const fileButton = canEditJobs && job
+    ? (job.status === "filed"
+      ? '<div class="actions"><button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Unfile</button></div>'
+      : '<div class="actions"><button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button></div>')
+    : "";
   const visits = (scheduleView.matched || []).filter((row) => row.jobId === openJobId);
   const visitHtml = scheduleView.reason
     ? ""
@@ -1192,10 +1229,16 @@ function jobDetailHtml() {
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
     ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
-    ${listBlock("materials")}
-    ${listBlock("trim")}
+    ${fileButton}
+    ${scopeView && scopeView.jobId === openJobId ? scopeHtml() : ""}
     <h3>Proposals</h3>
     ${proposalNote}
+    ${photoStageHtml()}
+    ${listBlock("materials")}
+    ${listBlock("trim")}
+    ${listBlock("tm")}
+    <h3>T&amp;M files</h3>
+    ${tmFileNote}
     <h3>On the calendar</h3>
     ${visitHtml}
   </section>`;
@@ -1312,7 +1355,20 @@ async function loadJobDetail(jobId) {
     jobDetail.note = jobDetailNote(failures);
     jobDetail.lists = (lists.data && lists.data.lists) || [];
     jobDetail.files = (files.data && files.data.files) || [];
-    jobDetail.proposalReason = (files.data && files.data.reason) || "";
+    jobDetail.tmFiles = (files.data && files.data.tmFiles) || [];
+    jobDetail.proposalReason = failures.files || (files.data && files.data.reason) || "";
+    jobDetail.photos = {};
+    const photoJob = (jobs.jobs || []).find((item) => item.jobId === jobId);
+    if (photoJob && photosConnected) {
+      await Promise.all(STAGES.map(async (stage) => {
+        try {
+          const remote = await callBackend("/api/job-photos/contractors/" + encodeURIComponent(photoJob.client || "Homeowners") + "/jobs/" + encodeURIComponent(photoJob.jobLabel) + "/stages/" + encodeURIComponent(stage.id) + "/photos", { jobId: photoJob.jobId });
+          jobDetail.photos[stage.id] = (remote.data && remote.data.photos) || [];
+        } catch {
+          jobDetail.photos[stage.id] = [];
+        }
+      }));
+    }
     if (schedule.data) {
       scheduleView = {
         matched: schedule.data.matched || [],
@@ -1364,6 +1420,40 @@ function scrollToJobDetail() {
 }
 
 /** Tapping a job answers at once: the job's card opens in view with a loading line, then fills in. */
+async function fileJob(jobId, filing) {
+  const remote = await callBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId });
+  if (!remote.ok || (remote.data && remote.data.error)) {
+    scopeMessage = "Could not " + (filing ? "file" : "unfile") + " this job.";
+    draw(); show("scope");
+    return;
+  }
+  scopeMessage = filing
+    ? (remote.data && remote.data.folderMoved ? "Filed. The job folder moved to Completed." : "Filed on the job list. The OneDrive folder was not there to move.")
+    : "This job is active again.";
+  await refreshSharedJobs();
+  await loadJobDetail(jobId);
+  draw(); show("scope");
+  scrollToJobDetail();
+}
+
+async function uploadJobStagePhotos(fileList) {
+  const saved = (jobs.jobs || []).find((item) => item.jobId === openJobId);
+  const stage = $("job_photo_stage") && $("job_photo_stage").value;
+  if (!saved || !stage) return;
+  const job = { jobId: saved.jobId, jobLabel: saved.jobLabel, client: saved.client || "", status: saved.status, confirmed: true };
+  for (const file of Array.from(fileList || [])) {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const planned = await planPhoto({ employeeId: state.employeeId, job, stageId: stage, bytes, addedAt: new Date(), photos: state.photos });
+    if (!planned.ok) { photoMessage = planned.reason || "Could not add that photo."; continue; }
+    try { await blobStore.put(planned.photo.photoId, bytes); } catch { continue; }
+    state.photos.push(planned.photo);
+    await uploadPhoto(planned.photo, photoTransport());
+  }
+  await persist();
+  await loadJobDetail(saved.jobId);
+  draw(); show("scope");
+}
+
 async function pickScopeJob(jobId) {
   openJobId = jobId;
   scopeView = null;

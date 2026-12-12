@@ -169,6 +169,22 @@ function liveDeps() {
       if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
       return graphReadScopes_();
     },
+    listJobFolderFiles: function (paths) {
+      if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
+      var files = [];
+      (paths || []).forEach(function (path) {
+        var check = assertPhotoListPath(path);
+        if (!check.ok) return;
+        try {
+          graphChildren_(check.path).forEach(function (item) {
+            if (item && !item.folder) files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "", path: check.path });
+          });
+        } catch (err) { /* the folder is not there yet */ }
+      });
+      return { ok: true, files: files };
+    },
+    saveJobText: function (path, text) { return graphPutText_(path, text); },
+    moveJobFolder: function (fromPath, toPath) { return graphMoveJobFolder_(fromPath, toPath); },
     listJobEvents: function () { return listJobEvents_(); },
     graphConfigured: function () { return microsoftConfigured_(); },
     graphList: function (path) { return graphChildren_(path); },

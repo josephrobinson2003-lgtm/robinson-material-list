@@ -44,7 +44,7 @@ function graphChildren_(path) {
 
 function namesFromGraph_(listed) {
   return ((listed && listed.value) || []).map(function (item) {
-    return { id: item.id, name: item.name, folder: !!item.folder };
+    return { id: item.id, name: item.name, folder: !!item.folder, webUrl: item.webUrl || "" };
   });
 }
 
@@ -72,33 +72,61 @@ function graphPhoto_(photoId, size) {
 }
 
 /** Read the two proposal folders and nothing else. This never writes, renames, or deletes. */
+function assertProposalChild_(path) {
+  var text = String(path || "").trim().replace(/\\/g, "/");
+  var root = PROPOSAL_FOLDERS[0] + "/";
+  if (text.indexOf(root) !== 0) return { ok: false, reason: "outside-proposals" };
+  var name = text.slice(root.length);
+  if (!name || name.indexOf("/") !== -1) return { ok: false, reason: "outside-proposals" };
+  var cleaned = cleanSegment(name);
+  if (!cleaned.ok) return cleaned;
+  return { ok: true, path: root + cleaned.value };
+}
+
+function graphListProposalLevel_(path, descend) {
+  var check = descend ? assertProposalRead(path) : assertProposalChild_(path);
+  if (!check.ok) throw new Error(check.reason);
+  var files = [];
+  var folders = [];
+  var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+  var url = "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children";
+  var pages = 0;
+  while (url && pages < 4) {
+    pages += 1;
+    if (url.indexOf("https://graph.microsoft.com/") !== 0) break;
+    var response = UrlFetchApp.fetch(url, {
+      headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+      muteHttpExceptions: true
+    });
+    var code = response.getResponseCode();
+    if (code === 404) break;
+    if (code < 200 || code >= 300) throw new Error("graph-" + code);
+    var listed = JSON.parse(response.getContentText() || "{}");
+    ((listed && listed.value) || []).forEach(function (item) {
+      if (!item) return;
+      if (item.folder) { if (descend && item.name) folders.push(item.name); return; }
+      files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "" });
+    });
+    var next = (listed && listed["@odata.nextLink"]) || "";
+    url = next.indexOf("https://graph.microsoft.com/") === 0 && next.indexOf(encoded) !== -1 ? next : "";
+  }
+  return { files: files, folders: folders, path: check.path };
+}
+
+/** Read the two proposal folders, plus one level of subfolders under .Proposals. Never writes. */
 function graphListProposals_() {
   var files = [];
-  for (var i = 0; i < PROPOSAL_FOLDERS.length; i++) {
-    var check = assertProposalRead(PROPOSAL_FOLDERS[i]);
-    if (!check.ok) throw new Error(check.reason);
-    var encoded = check.path.split("/").map(encodeURIComponent).join("/");
-    var url = "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children";
-    var pages = 0;
-    while (url && pages < 4) {
-      pages += 1;
-      if (url.indexOf("https://graph.microsoft.com/") !== 0) break;
-      var response = UrlFetchApp.fetch(url, {
-        headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
-        muteHttpExceptions: true
-      });
-      var code = response.getResponseCode();
-      if (code === 404) break;
-      if (code < 200 || code >= 300) throw new Error("graph-" + code);
-      var listed = JSON.parse(response.getContentText() || "{}");
-      ((listed && listed.value) || []).forEach(function (item) {
-        if (!item || item.folder) return;
-        files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "" });
-      });
-      var next = (listed && listed["@odata.nextLink"]) || "";
-      url = next.indexOf("https://graph.microsoft.com/") === 0 && next.indexOf(encoded) !== -1 ? next : "";
-    }
-  }
+  var top = graphListProposalLevel_(PROPOSAL_FOLDERS[0], true);
+  files = files.concat(top.files);
+  (top.folders || []).forEach(function (name) {
+    if (name === "Job Proposals") return;
+    try {
+      var child = graphListProposalLevel_(PROPOSAL_FOLDERS[0] + "/" + name, false);
+      files = files.concat(child.files);
+    } catch (err) { /* skip a subfolder that cannot be read */ }
+  });
+  var second = graphListProposalLevel_(PROPOSAL_FOLDERS[1], true);
+  files = files.concat(second.files);
   return { ok: true, files: files };
 }
 
@@ -167,6 +195,47 @@ function graphMoveItem_(move) {
   if (code < 200 || code >= 300) throw new Error("graph-" + code);
   var item = JSON.parse(response.getContentText() || "{}");
   return { ok: true, id: item.id || move.itemId, path: move.to };
+}
+
+function graphPutText_(path, text) {
+  var check = assertJobTextPath(path);
+  if (!check.ok) throw new Error(check.reason);
+  graphEnsureFolder_(check.path.split("/").slice(0, -1).join("/"));
+  var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/content", {
+    method: "put",
+    contentType: "text/plain",
+    payload: String(text || ""),
+    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+    muteHttpExceptions: true
+  });
+  var code = response.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  return { ok: true, path: check.path };
+}
+
+function graphMoveJobFolder_(fromPath, toPath) {
+  var from = assertJobCabinetFolder(fromPath);
+  var to = assertJobCabinetFolder(toPath);
+  if (!from.ok || !to.ok) throw new Error("outside-job-photos");
+  if (from.contractor !== to.contractor || from.job !== to.job || from.completed === to.completed) throw new Error("outside-job-photos");
+  var parent = to.path.split("/").slice(0, -1).join("/");
+  graphEnsureFolder_(parent);
+  var encoded = from.path.split("/").map(encodeURIComponent).join("/");
+  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded, {
+    method: "patch",
+    contentType: "application/json",
+    payload: JSON.stringify({
+      name: to.job,
+      parentReference: { path: "/drive/root:/" + parent }
+    }),
+    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+    muteHttpExceptions: true
+  });
+  var code = response.getResponseCode();
+  if (code === 404) return { ok: false, reason: "folder-missing" };
+  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  return { ok: true, from: from.path, to: to.path };
 }
 
 function graphPut_(path, contentBase64) {

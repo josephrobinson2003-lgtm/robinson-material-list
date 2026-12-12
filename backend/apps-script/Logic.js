@@ -44,7 +44,7 @@ var FORBIDDEN_KEYS = {
   clientSecret: true, client_secret: true
 };
 
-var PHOTO_STAGES = { "rough-in": "Rough-In", "trim": "Trim", "finished": "Finished", "Rough-In": "Rough-In", "Trim": "Trim", "Finished": "Finished" };
+var PHOTO_STAGES = { "pre": "Pre", "rough-in": "Rough-In", "trim": "Trim", "finished": "Finished", "Pre": "Pre", "Rough-In": "Rough-In", "Trim": "Trim", "Finished": "Finished" };
 var BLOCKED_SEGMENT = /^(accounting|payroll|financial|bids?|invoices?)$/i;
 
 /** Exact OneDrive folder names under Desktop/Robinson Electrical/Jobs.
@@ -482,20 +482,51 @@ function legacyFilePath(parts) {
   return !!photoStageLabel(parts[3]);
 }
 
+function splitCabinet(parts) {
+  if (parts.length < JOB_TREE_PARTS.length) return null;
+  for (var i = 0; i < JOB_TREE_PARTS.length; i++) if (parts[i] !== JOB_TREE_PARTS[i]) return null;
+  var n = JOB_TREE_PARTS.length;
+  if (n >= parts.length) return { root: true };
+  if (!knownContractorFolder(parts[n])) return null;
+  var contractor = parts[n];
+  n += 1;
+  var completed = false;
+  if (parts[n] === "Completed") { completed = true; n += 1; }
+  if (n >= parts.length) return { contractor: contractor, completed: completed, job: "" };
+  var job = parts[n];
+  if (!cleanSegment(job).ok || job === "Photos" || job === "T&M" || job === "Completed") return null;
+  return { contractor: contractor, completed: completed, job: job, tail: parts.slice(n + 1) };
+}
+
 function newPhotoPath(parts, withFile) {
-  if (parts.length < JOB_TREE_PARTS.length + 4) return false;
-  for (var i = 0; i < JOB_TREE_PARTS.length; i++) {
-    if (parts[i] !== JOB_TREE_PARTS[i]) return false;
-  }
-  var contractor = parts[JOB_TREE_PARTS.length];
-  var job = parts[JOB_TREE_PARTS.length + 1];
-  var photos = parts[JOB_TREE_PARTS.length + 2];
-  var stage = parts[JOB_TREE_PARTS.length + 3];
-  if (!knownContractorFolder(contractor) || !cleanSegment(job).ok || photos !== PHOTOS_DIR || !photoStageLabel(stage)) return false;
-  if (parts.length === JOB_TREE_PARTS.length + 4) return !withFile;
-  if (parts.length !== JOB_TREE_PARTS.length + 5) return false;
-  var file = cleanSegment(parts[parts.length - 1]);
+  var cab = splitCabinet(parts);
+  if (!cab || !cab.job) return false;
+  var tail = cab.tail || [];
+  if (tail[0] !== PHOTOS_DIR || !photoStageLabel(tail[1])) return false;
+  if (tail.length === 2) return !withFile;
+  if (tail.length !== 3) return false;
+  var file = cleanSegment(tail[2]);
   return file.ok && file.value.toLowerCase().slice(-4) === ".jpg";
+}
+
+function assertJobTextPath(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  var cab = splitCabinet(decoded.parts);
+  if (!cab || !cab.job) return { ok: false, reason: "outside-job-photos" };
+  var tail = cab.tail || [];
+  if (tail.length !== 2 || tail[0] !== "T&M") return { ok: false, reason: "outside-job-photos" };
+  var file = cleanSegment(tail[1]);
+  if (!file.ok || file.value.toLowerCase().slice(-4) !== ".txt") return { ok: false, reason: "bad-filename" };
+  return { ok: true, path: decoded.path };
+}
+
+function assertJobCabinetFolder(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  var cab = splitCabinet(decoded.parts);
+  if (!cab || !cab.job || (cab.tail && cab.tail.length)) return { ok: false, reason: "outside-job-photos" };
+  return { ok: true, path: decoded.path, contractor: cab.contractor, job: cab.job, completed: !!cab.completed };
 }
 
 function assertInsideJobPhotos(path) {
@@ -526,7 +557,9 @@ function jobPhotoPath(input) {
   if (!place.ok) return place;
   var stage = photoStageLabel(input.stageLabel);
   if (!stage) return { ok: false, reason: "bad-stage" };
-  var segments = JOB_TREE_PARTS.concat([mapped.folder, place.value, PHOTOS_DIR, stage]);
+  var segments = JOB_TREE_PARTS.concat([mapped.folder]);
+  if (input.filed) segments.push("Completed");
+  segments.push(place.value, PHOTOS_DIR, stage);
   if (input.fileName != null && input.fileName !== "") {
     var file = cleanSegment(input.fileName);
     if (!file.ok) return file;
@@ -588,7 +621,7 @@ function sanitizeMaterial(body, employee) {
     notes: String((body && body.notes) || "").slice(0, 1000),
     itemsJson: JSON.stringify(items),
     savedAt: new Date().toISOString(),
-    listKind: (body && body.listKind) === "trim" ? "trim" : "materials"
+    listKind: materialKind_(body && body.listKind)
   };
 }
 
@@ -1193,7 +1226,7 @@ function publicMaterial(row) {
   return {
     listId: String(row.listId || ""),
     jobId: String(row.jobId || ""),
-    listKind: row.listKind === "trim" ? "trim" : "materials",
+    listKind: materialKind_(row.listKind),
     date: String(row.date || ""),
     address: String(row.address || ""),
     customer: String(row.customer || ""),
@@ -1222,8 +1255,7 @@ function latestMaterial(lists, jobId, kind) {
   var wanted = kind === "trim" ? "trim" : "materials";
   var rows = latestMaterialRows(lists).filter(function (row) {
     if (!row || row.jobId !== jobId) return false;
-    var rowKind = row.listKind === "trim" ? "trim" : "materials";
-    return rowKind === wanted;
+    return materialKind_(row.listKind) === wanted;
   });
   rows.sort(function (a, b) { return String(b.savedAt || "").localeCompare(String(a.savedAt || "")); });
   return rows[0] || null;
@@ -1238,7 +1270,7 @@ function publicJobRecord(row) {
     jobLabel: address,
     client: String(row.client || "").slice(0, 120),
     projectManager: String(row.projectManager || "").slice(0, 120),
-    status: row.status === "archived" ? "archived" : "active"
+    status: row.status === "archived" ? "archived" : (row.status === "filed" ? "filed" : "active")
   };
 }
 
@@ -1311,20 +1343,127 @@ function archiveJobRecord(jobs, jobId, now) {
   return { ok: true, jobs: next };
 }
 
+function materialKind_(value) {
+  var kind = String(value || "").toLowerCase();
+  if (kind === "trim") return "trim";
+  if (kind === "tm" || kind === "t&m" || kind === "tandm") return "tm";
+  return "materials";
+}
+
+function streetWords_(address) {
+  return scopeWords_(String(address || "").split(",")[0]);
+}
+
+function wordsContain_(hay, needle) {
+  if (!needle.length || hay.length < needle.length) return false;
+  for (var i = 0; i + needle.length <= hay.length; i++) {
+    var same = true;
+    for (var j = 0; j < needle.length; j++) if (hay[i + j] !== needle[j]) { same = false; break; }
+    if (same) return true;
+  }
+  return false;
+}
+
+function fileWords_(name) {
+  return scopeWords_(String(name || "").replace(/\.[^.]+$/, ""));
+}
+
+function suffixWord_(word) {
+  var values = { street: 1, drive: 1, circle: 1, court: 1, lane: 1, avenue: 1, boulevard: 1, road: 1, place: 1, way: 1, terrace: 1 };
+  return !!values[word];
+}
+
+function distinctiveStreetWord_(words) {
+  var best = "";
+  (words || []).forEach(function (word, index) {
+    if (index === 0 && /^\d+$/.test(word)) return;
+    if (suffixWord_(word)) return;
+    if (word.length >= 5 && word.length > best.length) best = word;
+  });
+  return best;
+}
+
+function preferLongestStreet_(hits) {
+  if (hits.length <= 1) return hits;
+  var ranked = hits.slice().sort(function (a, b) {
+    return streetWords_(a.address || a.jobLabel).length - streetWords_(b.address || b.jobLabel).length;
+  });
+  var longest = streetWords_(ranked[ranked.length - 1].address || ranked[ranked.length - 1].jobLabel);
+  var top = ranked.filter(function (job) {
+    return streetWords_(job.address || job.jobLabel).length === longest.length;
+  });
+  if (top.length !== 1) return hits;
+  var contained = hits.every(function (job) { return wordsContain_(longest, streetWords_(job.address || job.jobLabel)); });
+  return contained ? top : hits;
+}
+
+/** A proposal file matches the street line, not the city and ZIP. One job only. */
+function matchProposalFile(name, jobs) {
+  var hay = fileWords_(name);
+  var active = activeJobRows(jobs);
+  var strong = active.filter(function (job) {
+    var words = streetWords_(job.address || job.jobLabel);
+    return words.length >= 2 && /^\d+$/.test(words[0]) && wordsContain_(hay, words);
+  });
+  strong = preferLongestStreet_(strong);
+  if (strong.length === 1) return { job: strong[0] };
+  if (strong.length > 1) return { ambiguous: true };
+  var weak = [];
+  active.forEach(function (job) {
+    var word = distinctiveStreetWord_(streetWords_(job.address || job.jobLabel));
+    if (word && hay.indexOf(word) !== -1) weak.push(job);
+  });
+  if (weak.length === 1) return { job: weak[0] };
+  if (weak.length > 1) return { ambiguous: true };
+  return { job: null };
+}
+
 function matchProposalsToJobs(files, jobs) {
   var byJob = {};
   var unmatched = [];
   var ambiguous = [];
   (files || []).forEach(function (file) {
     if (!file || !file.name || file.folder) return;
-    var hits = matchJobsInText(jobs, file.name);
-    if (!hits.length) { unmatched.push(file.name); return; }
-    if (hits.length > 1) { ambiguous.push(file.name); return; }
-    var id = hits[0].jobId;
+    var found = matchProposalFile(file.name, jobs);
+    if (found.ambiguous) { ambiguous.push(file.name); return; }
+    if (!found.job) { unmatched.push(file.name); return; }
+    var id = found.job.jobId;
     if (!byJob[id]) byJob[id] = [];
     byJob[id].push({ name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") });
   });
   return { byJob: byJob, unmatched: unmatched, ambiguous: ambiguous };
+}
+
+function jobCabinetPaths(job) {
+  var mapped = contractorFolderForClient(job && job.client);
+  if (!mapped.ok) return { ok: false, reason: mapped.reason || "unmatched-contractor" };
+  var place = jobFolderName(job && (job.address || job.jobLabel));
+  if (!place.ok) return place;
+  var active = JOB_TREE_ROOT + "/" + mapped.folder + "/" + place.value;
+  var filed = JOB_TREE_ROOT + "/" + mapped.folder + "/Completed/" + place.value;
+  return { ok: true, active: active, filed: filed, folder: mapped.folder, jobFolder: place.value };
+}
+
+function tmSavePath(job, material) {
+  var cabinet = jobCabinetPaths(job);
+  if (!cabinet.ok) return cabinet;
+  var base = job && job.status === "filed" ? cabinet.filed : cabinet.active;
+  var stamp = String((material && material.date) || "undated").replace(/[^0-9-]/g, "") || "undated";
+  var id = String((material && material.listId) || "list").replace(/[^a-z0-9_-]/gi, "").slice(0, 40) || "list";
+  return { ok: true, path: base + "/T&M/" + stamp + "-" + id + ".txt" };
+}
+
+function tmBody_(material) {
+  var lines = ["T&M", String(material.address || ""), String(material.date || ""), String(material.customer || "")];
+  if (material.description) lines.push(String(material.description));
+  var items = [];
+  try { items = JSON.parse(material.itemsJson || "[]"); } catch (err) { items = []; }
+  (items || []).forEach(function (item) {
+    if (!item || !item.name) return;
+    lines.push(String(item.name) + " — " + (Number(item.qty) || 0) + " " + String(item.unit || "ea"));
+  });
+  if (material.notes) lines.push(String(material.notes));
+  return lines.join("\n");
 }
 
 function stripJobBlock(text) {
@@ -1451,7 +1590,19 @@ function handleRequest(req, deps) {
     var material = sanitizeMaterial(req.body, employee);
     if (!material.jobId) material.jobId = jobIdForLabel(material.address);
     deps.saveMaterial(material);
-    return { status: 202, acknowledged: true, listId: material.listId, jobId: material.jobId };
+    var tmSaved = false;
+    if (material.listKind === "tm" && deps.saveJobText) {
+      var tmJobs = deps.listJobs ? deps.listJobs() : [];
+      var tmJob = null;
+      for (var t = 0; t < tmJobs.length; t++) if (tmJobs[t] && tmJobs[t].jobId === material.jobId) tmJob = tmJobs[t];
+      if (!tmJob) tmJob = { address: material.address, client: "", status: "active" };
+      var tmPath = tmSavePath(tmJob, material);
+      if (tmPath.ok) {
+        try { deps.saveJobText(tmPath.path, tmBody_(material)); tmSaved = true; }
+        catch (err) { tmSaved = false; }
+      }
+    }
+    return { status: 202, acknowledged: true, listId: material.listId, jobId: material.jobId, tmSaved: material.listKind === "tm" ? tmSaved : undefined };
   }
 
   if ((req.method === "GET" || req.method === "POST") && path === "/api/materials") {
@@ -1615,7 +1766,7 @@ function handleJobsRoute(req, deps, employee, path) {
       canEdit: canEditJobs(employee, crewEdit)
     };
   }
-  if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive")) {
+  if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile")) {
     if (!canEditJobs(employee, crewEdit)) return { status: 403, error: "owner-only" };
     if (!deps.saveJobs) return { status: 500, error: "jobs-not-ready" };
     var now = new Date().toISOString();
@@ -1624,6 +1775,37 @@ function handleJobsRoute(req, deps, employee, path) {
       if (!archived.ok) return { status: 400, error: archived.reason };
       deps.saveJobs(archived.jobs);
       return { status: 200, ok: true };
+    }
+    if (path === "/api/jobs/file" || path === "/api/jobs/unfile") {
+      var filing = path === "/api/jobs/file";
+      var fileId = String((req.body && req.body.jobId) || "");
+      var fileRow = null;
+      for (var f = 0; f < jobs.length; f++) if (jobs[f] && jobs[f].jobId === fileId) fileRow = jobs[f];
+      if (!fileRow || fileRow.status === "archived") return { status: 400, error: "unknown-job" };
+      var plan = jobCabinetPaths(fileRow);
+      if (!plan.ok) return { status: 400, error: plan.reason };
+      var from = filing ? plan.active : plan.filed;
+      var to = filing ? plan.filed : plan.active;
+      var moved = false;
+      var moveReason = "";
+      if (deps.moveJobFolder) {
+        try {
+          var move = deps.moveJobFolder(from, to) || {};
+          moved = move.ok !== false && move.reason !== "folder-missing";
+          if (move.reason === "folder-missing") moveReason = "folder-missing";
+        } catch (err) { return { status: 502, error: "folder-move-failed" }; }
+      }
+      var nextStatus = filing ? "filed" : "active";
+      var nextJobs = jobs.map(function (row) {
+        if (!row || row.jobId !== fileId) return row;
+        var copy = {};
+        Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+        copy.status = nextStatus;
+        copy.updatedAt = now;
+        return copy;
+      });
+      deps.saveJobs(nextJobs);
+      return { status: 200, ok: true, jobStatus: nextStatus, folderMoved: moved, folderReason: moveReason };
     }
     var built = upsertJobRecord(jobs, req.body || {}, now);
     if (!built.ok) return { status: 400, error: built.reason };
@@ -1641,9 +1823,35 @@ function handleJobsRoute(req, deps, employee, path) {
       return { status: 200, files: [], reason: listed.reason || "not-connected" };
     }
     var files = (listed && listed.files) || [];
-    var matched = matchProposalsToJobs(files, jobs);
+    var jobRow = null;
+    for (var p = 0; p < jobs.length; p++) if (jobs[p] && jobs[p].jobId === proposalJob) jobRow = jobs[p];
+    if (jobRow && deps.listJobFolderFiles) {
+      var cabinet = jobCabinetPaths(jobRow);
+      if (cabinet.ok) {
+        try {
+          var folderListed = deps.listJobFolderFiles([cabinet.active, cabinet.filed, cabinet.active + "/T&M", cabinet.filed + "/T&M"]);
+          ((folderListed && folderListed.files) || []).forEach(function (item) {
+            if (!item || !item.name) return;
+            var inTm = /\/T&M$/.test(item.path || "");
+            if (!inTm && !/\.(pdf|docx?|txt)$/i.test(item.name)) return;
+            files.push({ id: item.id || "", name: item.name, webUrl: item.webUrl || "", tm: inTm, inJobFolder: !inTm });
+          });
+        } catch (err) { /* the accounting list still stands */ }
+      }
+    }
+    var proposalFiles = files.filter(function (file) { return file && !file.tm; });
+    var tmFiles = files.filter(function (file) { return file && file.tm; }).map(function (file) {
+      return { name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") };
+    });
+    var matched = matchProposalsToJobs(proposalFiles, jobs);
     if (deps.logProposals && (matched.unmatched.length || matched.ambiguous.length)) deps.logProposals(matched);
-    return { status: 200, files: matched.byJob[proposalJob] || [] };
+    var attached = (matched.byJob[proposalJob] || []).slice();
+    proposalFiles.forEach(function (file) {
+      if (!file.inJobFolder) return;
+      if (attached.some(function (row) { return row.name === file.name; })) return;
+      attached.push({ name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") });
+    });
+    return { status: 200, files: attached, tmFiles: tmFiles, reason: attached.length ? "" : "none" };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/schedule") {
     if (!deps.listJobEvents) return { status: 200, ok: false, reason: "calendar-not-configured", matched: [], flagged: [] };
@@ -1682,18 +1890,19 @@ function assertPhotoListPath(path) {
     if (parts.length === 4 && !photoStageLabel(parts[3])) return { ok: false, reason: "bad-stage" };
     return { ok: true, path: decoded.path };
   }
-  for (var j = 0; j < parts.length && j < JOB_TREE_PARTS.length; j++) {
-    if (parts[j] !== JOB_TREE_PARTS[j]) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length) {
+    for (var j = 0; j < JOB_TREE_PARTS.length; j++) if (parts[j] !== JOB_TREE_PARTS[j]) return { ok: false, reason: "outside-job-photos" };
+    return { ok: true, path: decoded.path };
   }
-  if (parts.length < JOB_TREE_PARTS.length || parts.length > JOB_TREE_PARTS.length + 4) return { ok: false, reason: "outside-job-photos" };
-  if (parts.length === JOB_TREE_PARTS.length) return { ok: true, path: decoded.path };
-  if (!knownContractorFolder(parts[JOB_TREE_PARTS.length])) return { ok: false, reason: "unmatched-contractor" };
-  if (parts.length === JOB_TREE_PARTS.length + 1) return { ok: true, path: decoded.path };
-  if (!cleanSegment(parts[JOB_TREE_PARTS.length + 1]).ok) return { ok: false, reason: "outside-job-photos" };
-  if (parts.length === JOB_TREE_PARTS.length + 2) return { ok: true, path: decoded.path };
-  if (parts[JOB_TREE_PARTS.length + 2] !== PHOTOS_DIR) return { ok: false, reason: "outside-job-photos" };
-  if (parts.length === JOB_TREE_PARTS.length + 4 && !photoStageLabel(parts[JOB_TREE_PARTS.length + 3])) return { ok: false, reason: "bad-stage" };
-  return { ok: true, path: decoded.path };
+  var cab = splitCabinet(parts);
+  if (!cab || cab.root) return { ok: false, reason: "outside-job-photos" };
+  var tail = cab.tail || [];
+  if (!cab.job) return tail.length ? { ok: false, reason: "outside-job-photos" } : { ok: true, path: decoded.path };
+  if (!tail.length) return { ok: true, path: decoded.path };
+  if (tail[0] === "T&M" && tail.length === 1) return { ok: true, path: decoded.path };
+  if (tail[0] === PHOTOS_DIR && tail.length === 1) return { ok: true, path: decoded.path };
+  if (tail[0] === PHOTOS_DIR && tail.length === 2 && photoStageLabel(tail[1])) return { ok: true, path: decoded.path };
+  return { ok: false, reason: "outside-job-photos" };
 }
 
 function assertJobPhotosPrefix(path) {
@@ -1805,9 +2014,12 @@ function handlePhotoRoute(req, deps, employee, path) {
     var mappedFolder = contractorFolderForClient(target.client);
     var readPaths = [];
     if (mappedFolder.ok) {
-      var existing = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + mappedFolder.folder));
-      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing });
+      var filed = !!(target.row && target.row.status === "filed");
+      var existing = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + mappedFolder.folder + (filed ? "/Completed" : "")));
+      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing, filed: filed });
+      var other = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, filed: !filed });
       if (placed.ok) readPaths.push(placed.path);
+      if (other.ok) readPaths.push(other.path);
     }
     legacyStagePaths(urlContractor, urlJob, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
     legacyStagePaths(target.client, target.address, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
@@ -1844,12 +2056,14 @@ function handlePhotoRoute(req, deps, employee, path) {
     var folderMatch = contractorFolderForClient(chosen.client);
     if (!folderMatch.ok) return { status: folderMatch.reason === "unmatched-contractor" ? 400 : 403, error: folderMatch.reason, client: folderMatch.client };
     if (!req.body || !req.body.contentBase64) return { status: 400, error: "empty-file" };
-    var existingFolders = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + folderMatch.folder));
+    var uploadFiled = !!(chosen.row && chosen.row.status === "filed");
+    var existingFolders = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + folderMatch.folder + (uploadFiled ? "/Completed" : "")));
     var resolved = jobPhotoPath({
       client: chosen.client,
       jobAddress: chosen.address,
       stageLabel: stageLabel,
-      existingFolders: existingFolders
+      existingFolders: existingFolders,
+      filed: uploadFiled
     });
     if (!resolved.ok) return { status: resolved.reason === "unmatched-contractor" ? 400 : 403, error: resolved.reason };
     var fileName = jobPhotoFileName(resolved.jobFolder, stageLabel, (req.body && req.body.dateStamp), (req.body && req.body.uniqueId));
@@ -1858,6 +2072,8 @@ function handlePhotoRoute(req, deps, employee, path) {
       jobAddress: chosen.address,
       stageLabel: stageLabel,
       fileName: fileName,
+      existingFolders: existingFolders,
+      filed: uploadFiled,
       existingFolders: existingFolders
     });
     var placedCheck = assertNewJobPhotoPath(withFile.ok ? withFile.path : "");

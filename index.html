@@ -348,7 +348,7 @@ h3{margin:12px 0 6px;font-size:15px}
   <button type="button" class="apptab on" data-tab="materials" aria-pressed="true">Materials</button>
   <button type="button" class="apptab" data-tab="timecards" aria-pressed="false">Timecards</button>
   <button type="button" class="apptab" data-tab="photos" aria-pressed="false">Job photos</button>
-  <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Scope</button>
+  <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Jobs</button>
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
 </nav>
 <main id="materials_panel">
@@ -364,7 +364,7 @@ h3{margin:12px 0 6px;font-size:15px}
       <div><label class="f" for="h_employee">Employee</label><input class="t" type="text" id="h_employee" name="employee" autocomplete="name" autocapitalize="words"></div>
       <div class="full"><label class="f" for="h_customer">Customer</label><input class="t" type="text" id="h_customer" name="customer" autocapitalize="words"></div>
       <div class="full"><label class="f" for="h_address">Job <span class="req">*</span></label><select id="h_address" name="address" required><option value="">Choose a job</option></select><datalist id="shared_jobs"></datalist><div class="hint">Pick the job from the shared list. The address is the one saved for that job, so two spellings stay one job.</div><div class="errmsg" id="addr_err">Choose a job before sending.</div></div>
-      <div class="full"><label class="f" for="h_list_kind">List</label><select id="h_list_kind" name="list_kind"><option value="materials">Materials</option><option value="trim">Trim (return visit)</option></select><div class="hint">Trim is the second list for this same job. It uses this form and is what a calendar event tagged trim picks up.</div></div>
+      <div class="full"><label class="f" for="h_list_kind">List</label><select id="h_list_kind" name="list_kind"><option value="materials">Materials</option><option value="trim">Trim (return visit)</option><option value="tm">T&amp;M (to bill)</option></select><div class="hint">Trim is the second list for this same job. T&amp;M is saved with the job and a copy is filed in that job's T&amp;M folder.</div></div>
       <div class="full"><label class="f" for="h_desc">Job Description</label><textarea class="t" id="h_desc" name="description" rows="2" style="min-height:64px"></textarea></div>
       <div><label class="f" for="h_labor100">Labor hrs @ $100/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor100" name="labor100"></div>
       <div><label class="f" for="h_labor85">Labor hrs @ $85/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor85" name="labor85"></div>
@@ -1065,7 +1065,9 @@ function selectedJob(){
 }
 function listKind(){
   var el = $("h_list_kind");
-  return el && el.value === "trim" ? "trim" : "materials";
+  if (el && el.value === "trim") return "trim";
+  if (el && el.value === "tm") return "tm";
+  return "materials";
 }
 function selectJob(jobId, address){
   var sel = $("h_address");
@@ -1238,7 +1240,7 @@ function applyList(L){
   $("h_employee").value = L.employee || "";
   $("h_customer").value = L.customer || "";
   selectJob(L.jobId || "", L.address || "");
-  if ($("h_list_kind")) $("h_list_kind").value = L.listKind === "trim" ? "trim" : "materials";
+  if ($("h_list_kind")) $("h_list_kind").value = L.listKind === "trim" ? "trim" : (L.listKind === "tm" ? "tm" : "materials");
   $("h_desc").value = L.description || "";
   $("h_labor100").value = L.labor100 || "";
   $("h_labor85").value = L.labor85 || "";
