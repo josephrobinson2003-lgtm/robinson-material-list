@@ -1203,6 +1203,13 @@ var JOB_FILE_TYPES = {
 };
 
 /** Graph gives a parent path such as /drive/root:/Desktop/Robinson%20Electrical/Jobs/BluSky. Return it decoded, without the drive prefix. */
+/** A failure code safe to show and log: letters, digits, dash and comma only. Never a URL or a token. */
+function safeFailureCode(value) {
+  var text = String(value || "").toLowerCase().replace(/^error:\s*/, "");
+  if (/^[a-z0-9,-]{1,80}$/.test(text)) return text;
+  return "exception";
+}
+
 function graphParentToPath(parentPath) {
   var text = String(parentPath || "");
   var marker = text.indexOf(":/");
@@ -1640,6 +1647,146 @@ function planCalendarSync(events, jobs, materials) {
   return { updates: updates, flagged: flagged, matched: matched };
 }
 
+var JOB_STAGE_IDS = ["pre", "rough-in", "trim", "finished"];
+
+/** Every folder the job screen reads, so the server can list them in one parallel round instead of one at a time. */
+function jobDetailPrefetchPaths(job, folderNames) {
+  var out = [];
+  var seen = {};
+  function add(path) {
+    var check = assertPhotoListPath(path);
+    if (!check.ok || seen[check.path]) return;
+    seen[check.path] = true;
+    out.push(check.path);
+  }
+  if (!job) return out;
+  var address = job.address || job.jobLabel;
+  var cab = jobCabinetPaths(job, folderNames);
+  if (cab.ok) {
+    add(JOB_TREE_ROOT + "/" + cab.folder);
+    add(JOB_TREE_ROOT + "/" + cab.folder + "/Completed");
+    add(cab.active);
+    add(cab.filed);
+    add(cab.active + "/T&M");
+    add(cab.filed + "/T&M");
+  }
+  JOB_STAGE_IDS.forEach(function (stageId) {
+    var stage = photoStageLabel(stageId);
+    [false, true].forEach(function (filed) {
+      var placed = jobPhotoPath({ client: job.client, jobAddress: address, stageLabel: stage, existingNames: folderNames, filed: filed });
+      if (placed.ok) add(placed.path);
+    });
+    legacyStagePaths(job.client || HOMEOWNERS_FOLDER, address, stage).forEach(add);
+    legacyStagePaths(job.client, address, stage).forEach(add);
+  });
+  return out;
+}
+
+/** Same deps, but folder listings come from one parallel prefetch, and sheet reads happen once per request. */
+function prefetchedDeps(deps, paths) {
+  var listed = {};
+  if (deps.graphListMany && paths && paths.length) {
+    try {
+      var got = deps.graphListMany(paths) || {};
+      Object.keys(got).forEach(function (key) { if (got[key]) listed[key] = got[key]; });
+    } catch (err) { listed = {}; }
+  }
+  var fast = {};
+  Object.keys(deps).forEach(function (key) { fast[key] = deps[key]; });
+  ["employees", "listJobs", "listMaterials", "listScopes", "listContractorFolders", "listProposalFiles", "listJobEvents"].forEach(function (key) {
+    if (typeof deps[key] !== "function") return;
+    var done = false;
+    var value;
+    fast[key] = function () {
+      if (!done) { value = deps[key](); done = true; }
+      return value;
+    };
+  });
+  if (deps.graphList) {
+    fast.graphList = function (path) {
+      if (Object.prototype.hasOwnProperty.call(listed, path)) return listed[path];
+      return deps.graphList(path);
+    };
+  }
+  if (deps.listJobFolderFiles) {
+    fast.listJobFolderFiles = function (list) {
+      var files = [];
+      var missing = [];
+      (list || []).forEach(function (path) {
+        var check = assertPhotoListPath(path);
+        if (!check.ok) return;
+        if (!Object.prototype.hasOwnProperty.call(listed, check.path)) { missing.push(path); return; }
+        listed[check.path].forEach(function (item) {
+          if (item && !item.folder) files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "", path: check.path });
+        });
+      });
+      if (missing.length) {
+        var more = deps.listJobFolderFiles(missing);
+        ((more && more.files) || []).forEach(function (file) { files.push(file); });
+      }
+      return { ok: true, files: files };
+    };
+  }
+  fast.prefetchedCount = function () { return Object.keys(listed).length; };
+  return fast;
+}
+
+/** One call for the whole job screen: scope, lists, proposals, T&M files, photos by stage, and the calendar. */
+function jobDetailRequest(req, deps, jobs) {
+  var started = Date.now();
+  var jobId = String((req.body && req.body.jobId) || (req.query && req.query.jobId) || "");
+  if (!jobId) return { status: 400, error: "job-required" };
+  var row = null;
+  for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
+  if (!row) return { status: 404, error: "unknown-job" };
+  var graphOn = !!(deps.graphConfigured && deps.graphConfigured());
+  var folderNames = contractorFolderNames(deps);
+  var paths = graphOn ? jobDetailPrefetchPaths(row, folderNames) : [];
+  var fast = prefetchedDeps(graphOn ? deps : Object.assign({}, deps, { graphListMany: null }), paths);
+  var timing = { prefetch: Date.now() - started, prefetchedFolders: fast.prefetchedCount() };
+  function part(name, subPath, body) {
+    var t = Date.now();
+    var out;
+    try { out = handleRequest({ method: "POST", path: subPath, token: req.token, body: body, query: {} }, fast); }
+    catch (err) { out = { status: 502, error: "server-error" }; }
+    timing[name] = Date.now() - t;
+    return out || { status: 502, error: "server-error" };
+  }
+  var scope = part("scope", "/api/scope", { jobId: jobId });
+  var lists = part("lists", "/api/materials", { jobId: jobId });
+  var proposals = part("proposals", "/api/jobs/proposals", { jobId: jobId });
+  var photos = {};
+  var photoReason = graphOn ? "" : "not-connected";
+  if (graphOn) {
+    var contractorSeg = encodeURIComponent(row.client || HOMEOWNERS_FOLDER);
+    var jobSeg = encodeURIComponent(row.address || row.jobLabel || "");
+    JOB_STAGE_IDS.forEach(function (stageId) {
+      var got = part("photos-" + stageId, "/api/job-photos/contractors/" + contractorSeg + "/jobs/" + jobSeg + "/stages/" + stageId + "/photos", { jobId: jobId });
+      photos[stageId] = got.status === 200 ? (got.photos || []).map(function (item) { return { id: String(item.id || ""), name: String(item.name || "") }; }) : [];
+    });
+  }
+  var schedule = req.body && req.body.withSchedule === false ? null : part("schedule", "/api/jobs/schedule", {});
+  timing.total = Date.now() - started;
+  function strip(res) {
+    var copy = {};
+    Object.keys(res || {}).forEach(function (key) { copy[key] = res[key]; });
+    return copy;
+  }
+  return {
+    status: 200,
+    ok: true,
+    jobId: jobId,
+    job: publicJobRecord(row),
+    scope: strip(scope),
+    lists: strip(lists),
+    proposals: strip(proposals),
+    photos: photos,
+    photoReason: photoReason,
+    schedule: schedule ? strip(schedule) : null,
+    timing: timing
+  };
+}
+
 function handleRequest(req, deps) {
   var path = (req && req.path) || "/api/health";
   if (path.charAt(0) !== "/") path = "/" + path;
@@ -1713,6 +1860,12 @@ function handleRequest(req, deps) {
     return { status: 200, scope: shown, reason: why };
   }
 
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/debug/file-log") {
+    if (!canEditJobs(employee, false)) return { status: 403, error: "owner-only" };
+    var failures = [];
+    try { failures = deps.readFileFailures ? (deps.readFileFailures() || []) : []; } catch (err) { failures = []; }
+    return { status: 200, ok: true, failures: failures.slice(0, 25) };
+  }
   if (path.indexOf("/api/job-photos") === 0) return handlePhotoRoute(req, deps, employee, path);
   if ((req.method === "POST" || req.method === "GET") && path === "/api/jobs/locate") return locateJobs(req, deps);
   if (path.indexOf("/api/jobs") === 0) return handleJobsRoute(req, deps, employee, path);
@@ -1904,21 +2057,32 @@ function handleJobsRoute(req, deps, employee, path) {
     deps.saveJobs(built.jobs);
     return { status: 200, ok: true, job: built.job };
   }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/detail") {
+    return jobDetailRequest(req, deps, jobs);
+  }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposal-file") {
     var fileItemId = String((req.body && req.body.id) || (req.query && req.query.id) || "");
     if (!/^[A-Za-z0-9!_-]{6,100}$/.test(fileItemId)) return { status: 400, error: "bad-id" };
     if (!deps.graphItemInfo || !deps.graphItemContent || (deps.graphConfigured && !deps.graphConfigured())) return { status: 503, error: "not-connected" };
+    var fileFail = function (stage, code, status, error) {
+      var entry = { at: new Date().toISOString(), stage: stage, code: safeFailureCode(code), item: fileItemId.slice(-10), employeeId: String(employee.employeeId || "") };
+      if (deps.logFileFailure) { try { deps.logFileFailure(entry); } catch (logErr) { /* logging never blocks the answer */ } }
+      return { status: status || 502, error: error || "file-unavailable", code: entry.code };
+    };
     var fileInfo;
     try { fileInfo = deps.graphItemInfo(fileItemId); }
-    catch (err) { return { status: 502, error: "file-unavailable" }; }
+    catch (err) { return fileFail("info", (err && err.message) || "info-exception"); }
     var fileCheck = assertJobFileItem(fileInfo);
-    if (!fileCheck.ok) return { status: fileCheck.reason === "file-not-found" ? 404 : (fileCheck.reason === "file-too-large" ? 413 : 403), error: fileCheck.reason };
+    if (!fileCheck.ok) {
+      var checkStatus = fileCheck.reason === "file-not-found" ? 404 : (fileCheck.reason === "file-too-large" ? 413 : 403);
+      return fileFail("check", fileCheck.reason, checkStatus, fileCheck.reason);
+    }
     var fileBody;
-    try { fileBody = deps.graphItemContent(fileItemId); }
-    catch (err) { return { status: 502, error: "file-unavailable" }; }
+    try { fileBody = deps.graphItemContent(fileItemId, fileInfo); }
+    catch (err) { return fileFail("content", (err && err.message) || "content-exception"); }
     var fileBase64 = String((fileBody && fileBody.contentBase64) || "");
-    if (!fileBase64) return { status: 502, error: "file-unavailable" };
-    if (fileBase64.length > Math.ceil(JOB_FILE_MAX_BYTES * 4 / 3) + 8) return { status: 413, error: "file-too-large" };
+    if (!fileBase64) return fileFail("content", "content-empty");
+    if (fileBase64.length > Math.ceil(JOB_FILE_MAX_BYTES * 4 / 3) + 8) return fileFail("content", "too-large-after-download", 413, "file-too-large");
     return { status: 200, ok: true, id: fileItemId, name: fileCheck.name, mimeType: fileCheck.mimeType, size: fileCheck.size, contentBase64: fileBase64 };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposals") {

@@ -157,7 +157,20 @@ function liveDeps() {
     jobsCrewEdit: function () { return (scriptProperties_().getProperty("JOBS_CREW_EDIT") || "") === "yes"; },
     listProposalFiles: function () {
       if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
-      return graphListProposals_();
+      var proposalCache = null;
+      try { proposalCache = CacheService.getScriptCache(); } catch (err) { proposalCache = null; }
+      var hit = proposalCache ? proposalCache.get("proposal-files-v1") : null;
+      if (hit) {
+        try { return JSON.parse(hit); } catch (err) { /* read again */ }
+      }
+      var listedProposals = graphListProposals_();
+      if (proposalCache) {
+        try {
+          var text = JSON.stringify(listedProposals);
+          if (text.length < 95000) proposalCache.put("proposal-files-v1", text, 120);
+        } catch (err) { /* too big to cache: read each time */ }
+      }
+      return listedProposals;
     },
     logProposals: function (note) {
       var unmatched = (note && note.unmatched) || [];
@@ -207,7 +220,23 @@ function liveDeps() {
     graphList: function (path) { return graphChildren_(path); },
     graphGet: function (photoId, size) { return graphPhoto_(photoId, size); },
     graphItemInfo: function (itemId) { return graphItemInfo_(itemId); },
-    graphItemContent: function (itemId) { return graphItemContent_(itemId); },
+    graphItemContent: function (itemId, info) { return graphItemContent_(itemId, info); },
+    graphListMany: function (paths) {
+      if (!microsoftConfigured_()) return {};
+      return graphChildrenMany_(paths);
+    },
+    logFileFailure: function (entry) {
+      console.warn("proposal-file failed: " + JSON.stringify(entry));
+      try {
+        var failCache = CacheService.getScriptCache();
+        var list = JSON.parse(failCache.get("file-failures-v1") || "[]");
+        list.unshift(entry);
+        failCache.put("file-failures-v1", JSON.stringify(list.slice(0, 25)), 21600);
+      } catch (err) { /* the console line above is enough */ }
+    },
+    readFileFailures: function () {
+      try { return JSON.parse(CacheService.getScriptCache().get("file-failures-v1") || "[]"); } catch (err) { return []; }
+    },
     graphUpload: function (path, contentBase64) { return graphPut_(path, contentBase64); },
     listScopes: function () { return readSheet_("Scopes", SCOPE_HEADERS); },
     saveScope: function (record) { saveScope_(record); },

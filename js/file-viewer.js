@@ -25,7 +25,7 @@ export function fileOpenMessage(reason) {
     case "no-viewer": return "No app on this phone can open that file. Install Google Drive or Adobe Acrobat Reader, then try again.";
     case "not-found": return "The server needs the 1.10.2 update before files open. Tell Joe.";
     case "network": return "No signal, or the server did not answer. Try again.";
-    case "file-unavailable": return "OneDrive did not return the file. Try again in a minute.";
+    case "file-unavailable": return "OneDrive did not return the file. Try again in a minute, or send Joe the code below.";
     case "bad-file": return "The server sent a file the phone could not read.";
     case "cannot-save": return "The phone could not save the file to open it.";
     default: return "Could not open that file. Try again, or tell Joe.";
@@ -61,6 +61,20 @@ export function failureReason(remote) {
   return "file-unavailable";
 }
 
+/** The server's short step code (for example "download-403,content-401"), or the HTTP status, so a failure can be traced. */
+export function failureCode(remote, reason) {
+  const data = (remote && remote.data) || {};
+  const code = String(data.code || "");
+  if (/^[a-z0-9,-]{1,80}$/i.test(code)) return code;
+  if (reason === "bad-file" || reason === "network" || reason === "not-configured") return reason;
+  const status = Number((remote && remote.status) || data.status || 0);
+  return status ? "http-" + status : "";
+}
+
+export function withCode(message, code) {
+  return code ? message + " (code " + code + ")" : message;
+}
+
 function base64ToBlob(base64, mimeType, atobFn) {
   const binary = atobFn(base64.replace(/[\r\n]/g, ""));
   const bytes = new Uint8Array(binary.length);
@@ -76,10 +90,13 @@ export async function openJobFile(deps, file) {
   if (!id) return { ok: false, reason: "file-not-found", message: fileOpenMessage("file-not-found") };
   let remote;
   try { remote = await deps.callBackend(FILE_ROUTE, { id }); }
-  catch { return { ok: false, reason: "network", message: fileOpenMessage("network") }; }
+  catch { return { ok: false, reason: "network", code: "network", message: withCode(fileOpenMessage("network"), "network") }; }
   if (remote && remote.signedOut) return { ok: false, reason: "signed-out", message: "", signedOut: true };
   const checked = remote && remote.data && !remote.data.error ? checkServerFile(remote.data) : { ok: false, reason: failureReason(remote) };
-  if (!checked.ok) return { ok: false, reason: checked.reason, message: fileOpenMessage(checked.reason) };
+  if (!checked.ok) {
+    const code = failureCode(remote, checked.reason);
+    return { ok: false, reason: checked.reason, code, message: withCode(fileOpenMessage(checked.reason), code) };
+  }
   const opener = fileOpenerFromCapacitor(deps.cap);
   if (opener) {
     try {
