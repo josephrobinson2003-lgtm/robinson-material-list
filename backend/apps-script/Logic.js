@@ -44,6 +44,29 @@ var FORBIDDEN_KEYS = {
 var PHOTO_STAGES = { "rough-in": "Rough-In", "trim": "Trim", "finished": "Finished", "Rough-In": "Rough-In", "Trim": "Trim", "Finished": "Finished" };
 var BLOCKED_SEGMENT = /^(accounting|payroll|financial|bids?|invoices?)$/i;
 
+/** Exact OneDrive folder names under Desktop/Robinson Electrical/Jobs.
+ *  Keep this list identical to CONTRACTOR_FOLDERS in js/photo-paths.js. */
+var LEGACY_JOB_PHOTOS_ROOT = "Job Photos";
+var JOB_TREE_ROOT = "Desktop/Robinson Electrical/Jobs";
+var PHOTOS_DIR = "Photos";
+var HOMEOWNERS_FOLDER = "Homeowners";
+var CONTRACTOR_FOLDERS = [
+  "BluSky",
+  "Chris Neff Contracting",
+  "Collison Contracting",
+  "Homeowners",
+  "Horn Restoration",
+  "MCK Designs",
+  "PuroClean",
+  "Scout Roe Construction",
+  "Storyboard Living",
+  "Terra Nova",
+  "Togadere Properties",
+  "Winters Real Estate LLC"
+];
+var CLIENT_FOLDER_ALIASES = { "blusky restoration": "BluSky" };
+var JOB_TREE_PARTS = JOB_TREE_ROOT.split("/");
+
 function hashToken(token) {
   var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(token || ""), Utilities.Charset.UTF_8);
   var out = "";
@@ -359,8 +382,82 @@ function photoStageLabel(stageId) {
   return PHOTO_STAGES[stageId] || "";
 }
 
-function assertInsideJobPhotos(path) {
-  var text = String(path || "").trim();
+function folderMatchKey(value) {
+  return String(value || "").toLowerCase().replace(/\./g, "").replace(/\bsaint\b/g, "st").replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function contractorFolderForClient(client) {
+  var text = String(client || "").replace(/\s+/g, " ").trim();
+  if (!text) return { ok: true, folder: HOMEOWNERS_FOLDER, source: "no-contractor" };
+  if (text.indexOf("..") !== -1 || text.indexOf("/") !== -1 || text.indexOf("\\") !== -1 || text.indexOf("\0") !== -1) {
+    return { ok: false, reason: "path-traversal" };
+  }
+  if (BLOCKED_SEGMENT.test(text)) return { ok: false, reason: "accounting-blocked" };
+  var key = text.toLowerCase();
+  if (key === "homeowner" || key === "home owner") return { ok: true, folder: HOMEOWNERS_FOLDER, source: "homeowner" };
+  if (CLIENT_FOLDER_ALIASES[key]) return { ok: true, folder: CLIENT_FOLDER_ALIASES[key], source: "alias" };
+  for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
+    if (CONTRACTOR_FOLDERS[i].toLowerCase() === key) return { ok: true, folder: CONTRACTOR_FOLDERS[i], source: "exact" };
+  }
+  return { ok: false, reason: "unmatched-contractor", client: text };
+}
+
+function knownContractorFolder(name) {
+  for (var i = 0; i < CONTRACTOR_FOLDERS.length; i++) {
+    if (CONTRACTOR_FOLDERS[i] === name) return true;
+  }
+  return false;
+}
+
+function jobFolderName(address) {
+  var text = String(address || "").replace(/\s+/g, " ").trim();
+  if (!text) return { ok: false, reason: "address-required" };
+  var parts = text.split(",");
+  var cleanedParts = [];
+  for (var i = 0; i < parts.length; i++) {
+    var piece = parts[i].replace(/^\s+|\s+$/g, "");
+    if (piece) cleanedParts.push(piece);
+  }
+  parts = cleanedParts;
+  if (parts.length >= 4 && /^\d{5}(?:-\d{4})?$/.test(parts[parts.length - 1]) && /^[A-Za-z]{2}$/.test(parts[parts.length - 2])) {
+    parts = parts.slice(0, -2).concat(parts[parts.length - 2] + " " + parts[parts.length - 1]);
+  }
+  var name = parts.join(", ");
+  if (parts.length >= 3 && /^[A-Za-z]{2}(?:\s+\d{5}(?:-\d{4})?)?$/.test(parts[parts.length - 1])) {
+    var state = parts[parts.length - 1].slice(0, 2).toUpperCase();
+    var city = parts[parts.length - 2];
+    var street = parts.slice(0, -2).join(", ");
+    name = state === "IL" ? street + ", " + city + " IL" : street + ", " + city;
+  } else if (parts.length >= 2) {
+    var cityState = parts[parts.length - 1].match(/^(.*?)[\s,]+([A-Za-z]{2})(?:\s+\d{5}(?:-\d{4})?)?$/);
+    if (cityState && cityState[1].replace(/^\s+|\s+$/g, "")) {
+      var state2 = cityState[2].toUpperCase();
+      var city2 = cityState[1].replace(/^\s+|\s+$/g, "");
+      var street2 = parts.slice(0, -1).join(", ");
+      name = state2 === "IL" ? street2 + ", " + city2 + " IL" : street2 + ", " + city2;
+    }
+  }
+  var cleaned = cleanSegment(name);
+  if (!cleaned.ok) return cleaned;
+  return { ok: true, value: cleaned.value };
+}
+
+function resolveJobFolder(address, existingNames) {
+  var named = jobFolderName(address);
+  if (!named.ok) return named;
+  var key = folderMatchKey(named.value);
+  var hits = [];
+  var names = existingNames || [];
+  for (var i = 0; i < names.length; i++) {
+    if (folderMatchKey(names[i]) === key) hits.push(names[i]);
+  }
+  if (hits.length > 1) return { ok: false, reason: "ambiguous-job-folder", matches: hits };
+  if (hits.length === 1) return { ok: true, value: hits[0], created: false };
+  return { ok: true, value: named.value, created: true };
+}
+
+function decodePhotoPath(path) {
+  var text = String(path || "").replace(/^\s+|\s+$/g, "");
   if (!text) return { ok: false, reason: "outside-job-photos" };
   try { text = decodeURIComponent(text); } catch (err) { return { ok: false, reason: "bad-path" }; }
   text = text.replace(/\\/g, "/");
@@ -371,13 +468,95 @@ function assertInsideJobPhotos(path) {
   for (var i = 0; i < parts.length; i++) {
     if (BLOCKED_SEGMENT.test(parts[i])) return { ok: false, reason: "accounting-blocked" };
   }
-  if (parts.length < 4 || parts.length > 5 || parts[0] !== "Job Photos") return { ok: false, reason: "outside-job-photos" };
-  for (var j = 1; j < parts.length; j++) {
-    var cleaned = cleanSegment(parts[j]);
-    if (!cleaned.ok) return cleaned;
+  return { ok: true, path: parts.join("/"), parts: parts };
+}
+
+function legacyFilePath(parts) {
+  if (parts[0] !== LEGACY_JOB_PHOTOS_ROOT || parts.length < 4 || parts.length > 5) return false;
+  for (var i = 1; i < parts.length; i++) {
+    if (!cleanSegment(parts[i]).ok) return false;
   }
-  if (!photoStageLabel(parts[3])) return { ok: false, reason: "bad-stage" };
-  return { ok: true, path: parts.join("/") };
+  return !!photoStageLabel(parts[3]);
+}
+
+function newPhotoPath(parts, withFile) {
+  if (parts.length < JOB_TREE_PARTS.length + 4) return false;
+  for (var i = 0; i < JOB_TREE_PARTS.length; i++) {
+    if (parts[i] !== JOB_TREE_PARTS[i]) return false;
+  }
+  var contractor = parts[JOB_TREE_PARTS.length];
+  var job = parts[JOB_TREE_PARTS.length + 1];
+  var photos = parts[JOB_TREE_PARTS.length + 2];
+  var stage = parts[JOB_TREE_PARTS.length + 3];
+  if (!knownContractorFolder(contractor) || !cleanSegment(job).ok || photos !== PHOTOS_DIR || !photoStageLabel(stage)) return false;
+  if (parts.length === JOB_TREE_PARTS.length + 4) return !withFile;
+  if (parts.length !== JOB_TREE_PARTS.length + 5) return false;
+  var file = cleanSegment(parts[parts.length - 1]);
+  return file.ok && file.value.toLowerCase().slice(-4) === ".jpg";
+}
+
+function assertInsideJobPhotos(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  if (legacyFilePath(decoded.parts) || newPhotoPath(decoded.parts, false)) return { ok: true, path: decoded.path };
+  return { ok: false, reason: "outside-job-photos" };
+}
+
+function assertNewJobPhotoPath(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  if (!newPhotoPath(decoded.parts, true)) return { ok: false, reason: "outside-job-photos" };
+  return { ok: true, path: decoded.path };
+}
+
+function jobPhotoFileName(jobLabel, stageLabel, dateStamp, uniqueId) {
+  var address = String(jobLabel || "Job").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").replace(/^\s+|\s+$/g, "").slice(0, 60);
+  var id = String(uniqueId || "").replace(/[^a-z0-9]/gi, "").slice(-8) || "photo";
+  return address + " - " + (stageLabel || "Stage") + " - " + (dateStamp || "date-unknown") + " - " + id + ".jpg";
+}
+
+function jobPhotoPath(input) {
+  input = input || {};
+  var mapped = contractorFolderForClient(input.client != null ? input.client : input.contractor);
+  if (!mapped.ok) return mapped;
+  var place = resolveJobFolder(input.jobAddress, input.existingFolders);
+  if (!place.ok) return place;
+  var stage = photoStageLabel(input.stageLabel);
+  if (!stage) return { ok: false, reason: "bad-stage" };
+  var segments = JOB_TREE_PARTS.concat([mapped.folder, place.value, PHOTOS_DIR, stage]);
+  if (input.fileName != null && input.fileName !== "") {
+    var file = cleanSegment(input.fileName);
+    if (!file.ok) return file;
+    if (file.value.toLowerCase().slice(-4) !== ".jpg") return { ok: false, reason: "bad-filename" };
+    segments.push(file.value);
+  }
+  return { ok: true, path: segments.join("/"), folder: mapped.folder, jobFolder: place.value, stage: stage };
+}
+
+function legacyStagePaths(contractor, jobAddress, stageLabel) {
+  var stage = photoStageLabel(stageLabel);
+  if (!stage) return [];
+  var mapped = contractorFolderForClient(contractor);
+  var folder = mapped.ok ? mapped.folder : "";
+  var raw = cleanSegment(jobAddress);
+  var place = jobFolderName(jobAddress);
+  var names = [];
+  function add(contractorName, jobName) {
+    var people = cleanSegment(contractorName);
+    var where = cleanSegment(jobName);
+    if (!people.ok || !where.ok) return;
+    var path = [LEGACY_JOB_PHOTOS_ROOT, people.value, where.value, stage].join("/");
+    if (names.indexOf(path) === -1) names.push(path);
+  }
+  if (raw.ok) {
+    if (folder) add(folder, raw.value);
+    if (contractor && contractor !== folder) add(contractor, raw.value);
+  }
+  if (place.ok && place.value !== (raw.ok ? raw.value : "")) {
+    if (folder) add(folder, place.value);
+    else if (contractor) add(contractor, place.value);
+  }
+  return names;
 }
 
 function graphUrlForPath(path, suffix) {
@@ -1395,15 +1574,34 @@ function upsertScopeRequest(req, deps) {
   return { status: 200, ok: true, scope: built.publicView };
 }
 
-function assertJobPhotosPrefix(path) {
-  var text = String(path || "").trim().replace(/\\/g, "/");
-  if (!text || text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
-  if (text !== "Job Photos" && text.indexOf("Job Photos/") !== 0) return { ok: false, reason: "outside-job-photos" };
-  var parts = text.split("/");
-  for (var i = 0; i < parts.length; i++) {
-    if (BLOCKED_SEGMENT.test(parts[i])) return { ok: false, reason: "accounting-blocked" };
+function assertPhotoListPath(path) {
+  var decoded = decodePhotoPath(path);
+  if (!decoded.ok) return decoded;
+  var parts = decoded.parts;
+  if (parts[0] === LEGACY_JOB_PHOTOS_ROOT) {
+    if (parts.length > 4) return { ok: false, reason: "outside-job-photos" };
+    for (var i = 1; i < parts.length; i++) {
+      if (!cleanSegment(parts[i]).ok) return { ok: false, reason: "outside-job-photos" };
+    }
+    if (parts.length === 4 && !photoStageLabel(parts[3])) return { ok: false, reason: "bad-stage" };
+    return { ok: true, path: decoded.path };
   }
-  return { ok: true, path: text };
+  for (var j = 0; j < parts.length && j < JOB_TREE_PARTS.length; j++) {
+    if (parts[j] !== JOB_TREE_PARTS[j]) return { ok: false, reason: "outside-job-photos" };
+  }
+  if (parts.length < JOB_TREE_PARTS.length || parts.length > JOB_TREE_PARTS.length + 4) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length) return { ok: true, path: decoded.path };
+  if (!knownContractorFolder(parts[JOB_TREE_PARTS.length])) return { ok: false, reason: "unmatched-contractor" };
+  if (parts.length === JOB_TREE_PARTS.length + 1) return { ok: true, path: decoded.path };
+  if (!cleanSegment(parts[JOB_TREE_PARTS.length + 1]).ok) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length + 2) return { ok: true, path: decoded.path };
+  if (parts[JOB_TREE_PARTS.length + 2] !== PHOTOS_DIR) return { ok: false, reason: "outside-job-photos" };
+  if (parts.length === JOB_TREE_PARTS.length + 4 && !photoStageLabel(parts[JOB_TREE_PARTS.length + 3])) return { ok: false, reason: "bad-stage" };
+  return { ok: true, path: decoded.path };
+}
+
+function assertJobPhotosPrefix(path) {
+  return assertPhotoListPath(path);
 }
 
 function graphListChecked(deps, path) {
@@ -1412,30 +1610,123 @@ function graphListChecked(deps, path) {
   return { ok: true, items: deps.graphList(check.path) };
 }
 
+function mergeNamedItems(lists) {
+  var seen = {};
+  var out = [];
+  (lists || []).forEach(function (items) {
+    (items || []).forEach(function (item) {
+      if (!item || !item.name) return;
+      var key = item.id || item.name;
+      if (seen[key]) return;
+      seen[key] = true;
+      out.push(item);
+    });
+  });
+  return out;
+}
+
+function folderNamesFrom(listed) {
+  var names = [];
+  ((listed && listed.items) || []).forEach(function (item) {
+    if (item && item.folder && item.name) names.push(item.name);
+  });
+  return names;
+}
+
+function activeJobs(jobs) {
+  return (jobs || []).filter(function (row) {
+    return row && row.status !== "archived" && String(row.address || "").trim();
+  });
+}
+
+function jobsMatchingAddress(jobs, address) {
+  var wanted = folderMatchKey(address);
+  var folder = jobFolderName(address);
+  var folderKey = folder.ok ? folderMatchKey(folder.value) : "";
+  return activeJobs(jobs).filter(function (row) {
+    var named = jobFolderName(row.address);
+    if (folderMatchKey(row.address) === wanted) return true;
+    if (named.ok && folderKey && folderMatchKey(named.value) === folderKey) return true;
+    if (named.ok && folderMatchKey(named.value) === wanted) return true;
+    return false;
+  });
+}
+
+function photoJobFromRequest(req, deps, urlContractor, urlJob) {
+  var jobs = deps.listJobs ? deps.listJobs() : [];
+  var jobId = String((req.body && req.body.jobId) || "");
+  var row = null;
+  if (jobId) {
+    for (var i = 0; i < jobs.length; i++) {
+      if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
+    }
+  }
+  if (!row && urlJob) {
+    var hits = jobsMatchingAddress(jobs, urlJob);
+    if (hits.length === 1) row = hits[0];
+  }
+  return {
+    row: row,
+    client: row ? row.client : urlContractor,
+    address: row ? row.address : urlJob
+  };
+}
+
 function handlePhotoRoute(req, deps, employee, path) {
   if (!deps.graphConfigured || !deps.graphConfigured()) return { status: 503, error: "not-connected", contractors: [], jobs: [], photos: [] };
   if ((req.method === "GET" || req.method === "POST") && path === "/api/job-photos/contractors") {
-    var contractors = graphListChecked(deps, "Job Photos");
-    if (!contractors.ok) return { status: 403, error: contractors.reason };
-    return { status: 200, contractors: contractors.items };
+    var legacyContractors = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT);
+    var treeContractors = graphListChecked(deps, JOB_TREE_ROOT);
+    if (!legacyContractors.ok && !treeContractors.ok) return { status: 403, error: (treeContractors.reason || legacyContractors.reason) };
+    return { status: 200, contractors: mergeNamedItems([treeContractors.items, legacyContractors.items]) };
   }
   var jobs = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs$/);
   if ((req.method === "GET" || req.method === "POST") && jobs) {
     var contractor = decodeURIComponent(jobs[1]);
     if (!cleanSegment(contractor).ok) return { status: 403, error: cleanSegment(contractor).reason };
-    var jobFolders = graphListChecked(deps, "Job Photos/" + contractor);
-    if (!jobFolders.ok) return { status: 403, error: jobFolders.reason };
-    return { status: 200, jobs: jobFolders.items };
+    var mapped = contractorFolderForClient(contractor);
+    var lists = [];
+    if (mapped.ok) {
+      var treeJobs = graphListChecked(deps, JOB_TREE_ROOT + "/" + mapped.folder);
+      if (treeJobs.ok) lists.push(treeJobs.items);
+    }
+    var legacyJobs = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT + "/" + contractor);
+    if (legacyJobs.ok) lists.push(legacyJobs.items);
+    if (mapped.ok && mapped.folder !== contractor) {
+      var legacyMapped = graphListChecked(deps, LEGACY_JOB_PHOTOS_ROOT + "/" + mapped.folder);
+      if (legacyMapped.ok) lists.push(legacyMapped.items);
+    }
+    if (!lists.length) return { status: 403, error: mapped.ok ? "outside-job-photos" : mapped.reason };
+    return { status: 200, jobs: mergeNamedItems(lists) };
   }
   var photos = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs\/([^/]+)\/stages\/([^/]+)\/photos$/);
   if ((req.method === "GET" || req.method === "POST") && photos) {
     var stage = photoStageLabel(decodeURIComponent(photos[3]));
-    var photoFolder = ["Job Photos", decodeURIComponent(photos[1]), decodeURIComponent(photos[2]), stage].join("/");
-    var folderCheck = assertInsideJobPhotos(photoFolder + "/placeholder.jpg");
-    if (!folderCheck.ok) return { status: 403, error: folderCheck.reason };
-    var listed = graphListChecked(deps, photoFolder);
-    if (!listed.ok) return { status: 403, error: listed.reason };
-    return { status: 200, photos: listed.items };
+    if (!stage) return { status: 403, error: "bad-stage" };
+    var urlContractor = decodeURIComponent(photos[1]);
+    var urlJob = decodeURIComponent(photos[2]);
+    var target = photoJobFromRequest(req, deps, urlContractor, urlJob);
+    var mappedFolder = contractorFolderForClient(target.client);
+    var readPaths = [];
+    if (mappedFolder.ok) {
+      var existing = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + mappedFolder.folder));
+      var placed = jobPhotoPath({ client: target.client, jobAddress: target.address, stageLabel: stage, existingFolders: existing });
+      if (placed.ok) readPaths.push(placed.path);
+    }
+    legacyStagePaths(urlContractor, urlJob, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
+    legacyStagePaths(target.client, target.address, stage).forEach(function (legacyPath) { readPaths.push(legacyPath); });
+    var photoLists = [];
+    var saw = {};
+    for (var p = 0; p < readPaths.length; p++) {
+      if (saw[readPaths[p]]) continue;
+      saw[readPaths[p]] = true;
+      var folderCheck = assertPhotoListPath(readPaths[p]);
+      if (!folderCheck.ok) continue;
+      var listed = graphListChecked(deps, folderCheck.path);
+      if (listed.ok) photoLists.push(listed.items);
+    }
+    if (!photoLists.length) return { status: 403, error: mappedFolder.ok ? "outside-job-photos" : mappedFolder.reason };
+    return { status: 200, photos: mergeNamedItems(photoLists) };
   }
   var one = path.match(/^\/api\/job-photos\/photos\/([^/]+)$/);
   if ((req.method === "GET" || req.method === "POST") && one) {
@@ -1448,25 +1739,198 @@ function handlePhotoRoute(req, deps, employee, path) {
   var upload = path.match(/^\/api\/job-photos\/contractors\/([^/]+)\/jobs\/([^/]+)\/stages\/([^/]+)$/);
   if (req.method === "POST" && upload) {
     var stageLabel = photoStageLabel(decodeURIComponent(upload[3]));
-    var fileName = [
-      String(decodeURIComponent(upload[2]) || "Job").replace(/[\\/:*?"<>|]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60),
-      stageLabel,
-      String((req.body && req.body.dateStamp) || "date-unknown"),
-      String((req.body && req.body.uniqueId) || "photo").replace(/[^a-z0-9]/gi, "").slice(-8) || "photo"
-    ].join(" - ") + ".jpg";
-    var placed = ["Job Photos", decodeURIComponent(upload[1]), decodeURIComponent(upload[2]), stageLabel, fileName].join("/");
-    var placedCheck = assertInsideJobPhotos(placed);
-    if (!placedCheck.ok) return { status: 403, error: placedCheck.reason };
-    if (req.body && req.body.fileName && req.body.fileName !== fileName) {
-      /* The phone may send a name. The stored name is the one built here. */
-    }
+    if (!stageLabel) return { status: 403, error: "bad-stage" };
+    var uploadContractor = decodeURIComponent(upload[1]);
+    var uploadJob = decodeURIComponent(upload[2]);
+    if (!cleanSegment(uploadContractor).ok) return { status: 403, error: cleanSegment(uploadContractor).reason };
+    if (!cleanSegment(uploadJob).ok) return { status: 403, error: cleanSegment(uploadJob).reason };
+    var chosen = photoJobFromRequest(req, deps, uploadContractor, uploadJob);
+    var folderMatch = contractorFolderForClient(chosen.client);
+    if (!folderMatch.ok) return { status: folderMatch.reason === "unmatched-contractor" ? 400 : 403, error: folderMatch.reason, client: folderMatch.client };
     if (!req.body || !req.body.contentBase64) return { status: 400, error: "empty-file" };
+    var existingFolders = folderNamesFrom(graphListChecked(deps, JOB_TREE_ROOT + "/" + folderMatch.folder));
+    var resolved = jobPhotoPath({
+      client: chosen.client,
+      jobAddress: chosen.address,
+      stageLabel: stageLabel,
+      existingFolders: existingFolders
+    });
+    if (!resolved.ok) return { status: resolved.reason === "unmatched-contractor" ? 400 : 403, error: resolved.reason };
+    var fileName = jobPhotoFileName(resolved.jobFolder, stageLabel, (req.body && req.body.dateStamp), (req.body && req.body.uniqueId));
+    var withFile = jobPhotoPath({
+      client: chosen.client,
+      jobAddress: chosen.address,
+      stageLabel: stageLabel,
+      fileName: fileName,
+      existingFolders: existingFolders
+    });
+    var placedCheck = assertNewJobPhotoPath(withFile.ok ? withFile.path : "");
+    if (!placedCheck.ok) return { status: 403, error: placedCheck.reason };
     var stored;
     try { stored = deps.graphUpload(placedCheck.path, req.body.contentBase64) || {}; }
     catch (err) { return { status: 502, error: "upload-failed", detail: String((err && err.message) || err).slice(0, 80) }; }
     return { status: 202, acknowledged: true, path: placedCheck.path, fileName: fileName, remoteItemId: stored.id || placedCheck.path, uploadedAt: stored.uploadedAt || new Date().toISOString(), employeeId: employee.employeeId, employeeMicrosoftSignIn: false };
   }
   return { status: 404, error: "not-found" };
+}
+
+function addressMatchesJobFolder(job, jobFolder) {
+  if (!job || !job.address || !jobFolder) return false;
+  var named = jobFolderName(job.address);
+  var wanted = folderMatchKey(jobFolder);
+  if (folderMatchKey(job.address) === wanted) return true;
+  return !!(named.ok && folderMatchKey(named.value) === wanted);
+}
+
+function matchLegacyPhotoJob(contractorFolder, jobFolder, jobs) {
+  var candidates = activeJobs(jobs).filter(function (row) { return addressMatchesJobFolder(row, jobFolder); });
+  var mapped = contractorFolderForClient(contractorFolder);
+  if (mapped.ok && mapped.source !== "no-contractor") {
+    var same = candidates.filter(function (row) {
+      var clientFolder = contractorFolderForClient(row.client);
+      return clientFolder.ok && clientFolder.folder === mapped.folder;
+    });
+    if (same.length === 1) {
+      var place = jobFolderName(same[0].address);
+      return { ok: true, job: same[0], folder: mapped.folder, jobFolder: place.ok ? place.value : jobFolder };
+    }
+    if (same.length > 1) return { ok: false, reason: "ambiguous", jobIds: same.map(function (row) { return row.jobId; }) };
+    return { ok: false, reason: "unmatched", detail: "no-job-for-contractor" };
+  }
+  if (candidates.length === 1) {
+    var only = contractorFolderForClient(candidates[0].client);
+    if (!only.ok) return { ok: false, reason: "unmatched", detail: "job-client-unmapped", client: candidates[0].client };
+    var onlyPlace = jobFolderName(candidates[0].address);
+    return { ok: true, job: candidates[0], folder: only.folder, jobFolder: onlyPlace.ok ? onlyPlace.value : jobFolder };
+  }
+  if (candidates.length > 1) return { ok: false, reason: "ambiguous", jobIds: candidates.map(function (row) { return row.jobId; }) };
+  return { ok: false, reason: "unmatched" };
+}
+
+function migrationDestination(folder, jobFolder, stage, fileName) {
+  var file = cleanSegment(fileName);
+  if (!file.ok) return file;
+  var segments = JOB_TREE_PARTS.concat([folder, jobFolder, PHOTOS_DIR]);
+  if (stage) {
+    var stageLabel = photoStageLabel(stage);
+    if (!stageLabel) return { ok: false, reason: "unknown-stage", stage: stage };
+    segments.push(stageLabel);
+  }
+  segments.push(file.value);
+  var path = segments.join("/");
+  if (stage) {
+    var check = assertNewJobPhotoPath(path);
+    if (!check.ok) return check;
+    return { ok: true, path: check.path };
+  }
+  var loose = assertPhotoListPath(segments.slice(0, -1).join("/"));
+  if (!loose.ok) return loose;
+  return { ok: true, path: path };
+}
+
+function legacyItemPath(item, fileName) {
+  var parts = [LEGACY_JOB_PHOTOS_ROOT];
+  if (item.contractor) parts.push(item.contractor);
+  if (item.job) parts.push(item.job);
+  if (item.stage) parts.push(item.stage);
+  parts.push(fileName);
+  return parts.join("/");
+}
+
+/** Lists moves. Does not move anything. Unmatched and ambiguous jobs are flagged, not guessed. */
+function planJobPhotoMigration(items, jobs) {
+  var moves = [];
+  var unmatched = [];
+  var ambiguous = [];
+  (items || []).forEach(function (item) {
+    var files = (item && item.files) || [];
+    var names = files.filter(function (file) { return file && !file.folder; }).map(function (file) { return file.name || ""; });
+    if (!item || !item.job) {
+      unmatched.push({ contractor: (item && item.contractor) || "", job: "", reason: "no-job-folder", files: names });
+      return;
+    }
+    var match = matchLegacyPhotoJob(item.contractor, item.job, jobs);
+    if (!match.ok && match.reason === "ambiguous") {
+      ambiguous.push({ contractor: item.contractor, job: item.job, reason: "ambiguous", jobIds: match.jobIds || [], files: names });
+      return;
+    }
+    if (!match.ok) {
+      unmatched.push({ contractor: item.contractor, job: item.job, reason: match.reason || "unmatched", detail: match.detail || "", client: match.client || "", files: names });
+      return;
+    }
+    files.forEach(function (file) {
+      if (!file || file.folder) return;
+      var dest = migrationDestination(match.folder, match.jobFolder, item.stage, file.name);
+      if (!dest.ok) {
+        unmatched.push({ contractor: item.contractor, job: item.job, stage: item.stage || "", reason: dest.reason, files: [file.name || ""] });
+        return;
+      }
+      moves.push({
+        from: legacyItemPath(item, file.name),
+        to: dest.path,
+        jobId: match.job.jobId,
+        itemId: file.id || "",
+        fileName: file.name || ""
+      });
+    });
+  });
+  return { ok: true, dryRun: true, applied: false, moves: moves, unmatched: unmatched, ambiguous: ambiguous };
+}
+
+/** Moves only the planned files, and only when confirm is exactly true. */
+function applyJobPhotoMigration(plan, deps, confirm) {
+  var base = {
+    dryRun: true,
+    applied: false,
+    moves: (plan && plan.moves) || [],
+    unmatched: (plan && plan.unmatched) || [],
+    ambiguous: (plan && plan.ambiguous) || [],
+    moved: [],
+    failed: []
+  };
+  if (confirm !== true) return { ok: false, reason: "confirm-required", dryRun: true, applied: false, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: [], failed: [] };
+  if (!plan || !deps || !deps.graphMove) return { ok: false, reason: "not-ready", dryRun: true, applied: false, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: [], failed: [] };
+  var moved = [];
+  var failed = [];
+  base.moves.forEach(function (move) {
+    var parent = move.to.split("/").slice(0, -1).join("/");
+    try {
+      if (deps.graphEnsureFolder) deps.graphEnsureFolder(parent);
+      var result = deps.graphMove(move) || {};
+      moved.push({ from: move.from, to: move.to, id: result.id || move.itemId || "" });
+    } catch (err) {
+      failed.push({ from: move.from, to: move.to, reason: String((err && err.message) || err).slice(0, 80) });
+    }
+  });
+  return { ok: failed.length === 0, dryRun: false, applied: true, moves: base.moves, unmatched: base.unmatched, ambiguous: base.ambiguous, moved: moved, failed: failed };
+}
+
+function jobPhotoMigrationLines(result) {
+  var lines = [];
+  var plan = result || {};
+  if (plan.applied) lines.push("APPLIED. Files were moved.");
+  else lines.push("DRY RUN. No files were moved.");
+  if (plan.reason) lines.push("Stopped: " + plan.reason + ".");
+  (plan.moves || []).forEach(function (move) {
+    lines.push("MOVE " + move.from + " -> " + move.to + (move.jobId ? " (" + move.jobId + ")" : ""));
+  });
+  (plan.moved || []).forEach(function (move) {
+    lines.push("MOVED " + move.from + " -> " + move.to);
+  });
+  (plan.failed || []).forEach(function (move) {
+    lines.push("FAILED " + move.from + " -> " + move.to + " (" + move.reason + ")");
+  });
+  (plan.unmatched || []).forEach(function (row) {
+    lines.push("UNMATCHED " + (row.contractor || "(no contractor)") + " / " + (row.job || "(no job folder)") + " — " + (row.detail || row.reason || "unmatched") + (row.files && row.files.length ? " — " + row.files.join(", ") : ""));
+  });
+  (plan.ambiguous || []).forEach(function (row) {
+    lines.push("AMBIGUOUS " + (row.contractor || "") + " / " + (row.job || "") + " — jobs " + (row.jobIds || []).join(", ") + ". Not moved.");
+  });
+  if (!(plan.moves || []).length && !(plan.unmatched || []).length && !(plan.ambiguous || []).length) {
+    lines.push("Nothing under Job Photos to move.");
+  }
+  lines.push("Moves: " + ((plan.moves || []).length) + ". Unmatched: " + ((plan.unmatched || []).length) + ". Ambiguous: " + ((plan.ambiguous || []).length) + ".");
+  return lines;
 }
 
 /** Job addresses to map points, so the phone can suggest a job near where it is.

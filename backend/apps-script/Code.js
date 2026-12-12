@@ -12,6 +12,8 @@
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
  *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
+ *   migrateJobPhotosDryRun      lists Job Photos moves. Does not move files.
+ *   migrateJobPhotosApply       pass true only after reading the dry run. Not called by the web app.
  */
 var NEW_EMPLOYEE_NAME = "";
 var NEW_EMPLOYEE_START_DATE = "";
@@ -66,6 +68,77 @@ function adminRevokeEmployee() {
 
 function adminListEmployees() {
   return listEmployees();
+}
+
+function walkLegacyJobPhotos_() {
+  var contractors = graphChildren_(LEGACY_JOB_PHOTOS_ROOT);
+  var items = [];
+  (contractors || []).forEach(function (contractor) {
+    if (!contractor || !contractor.name) return;
+    if (!contractor.folder) {
+      items.push({ contractor: "", job: "", stage: "", files: [contractor] });
+      return;
+    }
+    var jobs = graphChildren_(LEGACY_JOB_PHOTOS_ROOT + "/" + contractor.name);
+    (jobs || []).forEach(function (job) {
+      if (!job || !job.name) return;
+      if (!job.folder) {
+        items.push({ contractor: contractor.name, job: "", stage: "", files: [job] });
+        return;
+      }
+      var children = graphChildren_(LEGACY_JOB_PHOTOS_ROOT + "/" + contractor.name + "/" + job.name);
+      var loose = [];
+      (children || []).forEach(function (child) {
+        if (!child || !child.name) return;
+        if (!child.folder) { loose.push(child); return; }
+        var files = graphChildren_(LEGACY_JOB_PHOTOS_ROOT + "/" + contractor.name + "/" + job.name + "/" + child.name);
+        items.push({
+          contractor: contractor.name,
+          job: job.name,
+          stage: child.name,
+          files: (files || []).filter(function (file) { return file && !file.folder; })
+        });
+      });
+      if (loose.length) items.push({ contractor: contractor.name, job: job.name, stage: "", files: loose });
+    });
+  });
+  return items;
+}
+
+/** Read-only. Run this from the editor and read the execution log before moving anything. */
+function migrateJobPhotosDryRun() {
+  if (!microsoftConfigured_()) {
+    var offline = { ok: false, reason: "not-connected", dryRun: true, applied: false, moves: [], unmatched: [], ambiguous: [] };
+    logAdmin(jobPhotoMigrationLines(offline));
+    return offline;
+  }
+  var plan;
+  try { plan = planJobPhotoMigration(walkLegacyJobPhotos_(), readSheet_("Jobs", JOB_HEADERS)); }
+  catch (err) {
+    plan = { ok: false, reason: String((err && err.message) || err).slice(0, 120), dryRun: true, applied: false, moves: [], unmatched: [], ambiguous: [] };
+  }
+  logAdmin(jobPhotoMigrationLines(plan));
+  return plan;
+}
+
+/** Does not move files unless confirm is exactly true. The web app never calls this. */
+function migrateJobPhotosApply(confirm) {
+  if (confirm !== true) {
+    Logger.log("No files were moved. Run migrateJobPhotosDryRun, read the log, then run migrateJobPhotosApply(true) only if that listing is right.");
+    return migrateJobPhotosDryRun();
+  }
+  if (!microsoftConfigured_()) {
+    var offline = { ok: false, reason: "not-connected", dryRun: true, applied: false, moves: [], unmatched: [], ambiguous: [] };
+    logAdmin(jobPhotoMigrationLines(offline));
+    return offline;
+  }
+  var plan = planJobPhotoMigration(walkLegacyJobPhotos_(), readSheet_("Jobs", JOB_HEADERS));
+  var applied = applyJobPhotoMigration(plan, {
+    graphEnsureFolder: function (path) { return graphEnsureFolder_(path); },
+    graphMove: function (move) { return graphMoveItem_(move); }
+  }, true);
+  logAdmin(jobPhotoMigrationLines(applied));
+  return applied;
 }
 
 function scriptProperties_() {

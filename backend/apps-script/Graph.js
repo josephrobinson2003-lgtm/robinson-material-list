@@ -56,7 +56,7 @@ function graphPhoto_(photoId, size) {
     muteHttpExceptions: true
   });
   var parent = (meta.parentReference && meta.parentReference.path) || "";
-  if (parent.indexOf(":/Job Photos/") === -1 || /accounting|payroll|financial/i.test(parent)) throw new Error("outside-job-photos");
+  if (!photoItemParentAllowed_(parent)) throw new Error("outside-job-photos");
   if (size === "thumb") {
     return graphFetch_("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(photoId) + "/thumbnails/0/medium", {
       headers: { Authorization: "Bearer " + token },
@@ -102,9 +102,77 @@ function graphListProposals_() {
   return { ok: true, files: files };
 }
 
-function graphPut_(path, contentBase64) {
-  var check = assertInsideJobPhotos(path);
+function photoItemParentAllowed_(parent) {
+  var text = String(parent || "");
+  if (/accounting|payroll|financial/i.test(text)) return false;
+  var marker = text.indexOf(":/");
+  var rest = marker === -1 ? text : text.slice(marker + 2);
+  if (rest.charAt(0) === "/") rest = rest.slice(1);
+  try { rest = decodeURIComponent(rest); } catch (err) { return false; }
+  if (rest === "Job Photos" || rest.indexOf("Job Photos/") === 0) return true;
+  var root = "Desktop/Robinson Electrical/Jobs/";
+  if (rest.indexOf(root) !== 0) return false;
+  return rest.indexOf("/Photos/") !== -1 || /\/Photos$/.test(rest);
+}
+
+function graphEnsureFolder_(path) {
+  var check = assertPhotoListPath(path);
   if (!check.ok) throw new Error(check.reason);
+  var parts = check.path.split("/");
+  var built = "";
+  for (var i = 0; i < parts.length; i++) {
+    built = built ? built + "/" + parts[i] : parts[i];
+    if (i < 3) continue;
+    var encoded = built.split("/").map(encodeURIComponent).join("/");
+    var probe = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded, {
+      headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+      muteHttpExceptions: true
+    });
+    if (probe.getResponseCode() === 200) continue;
+    var parent = parts.slice(0, i).join("/");
+    var parentEncoded = parent.split("/").map(encodeURIComponent).join("/");
+    var created = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/root:/" + parentEncoded + ":/children", {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify({ name: parts[i], folder: {}, "@microsoft.graph.conflictBehavior": "fail" }),
+      headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+      muteHttpExceptions: true
+    });
+    var code = created.getResponseCode();
+    if (code === 409 || code === 201 || code === 200) continue;
+    throw new Error("graph-" + code);
+  }
+  return { ok: true, path: check.path };
+}
+
+function graphMoveItem_(move) {
+  if (!move || !move.itemId || !move.to) throw new Error("move-incomplete");
+  var parent = move.to.split("/").slice(0, -1).join("/");
+  var name = move.to.split("/").pop();
+  var parentCheck = assertPhotoListPath(parent);
+  if (!parentCheck.ok) throw new Error(parentCheck.reason);
+  if (parent.indexOf("Desktop/Robinson Electrical/Jobs/") !== 0 || parent.indexOf("/Photos") === -1) throw new Error("outside-job-photos");
+  graphEnsureFolder_(parentCheck.path);
+  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(move.itemId), {
+    method: "patch",
+    contentType: "application/json",
+    payload: JSON.stringify({
+      name: name,
+      parentReference: { path: "/drive/root:/" + parentCheck.path }
+    }),
+    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+    muteHttpExceptions: true
+  });
+  var code = response.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  var item = JSON.parse(response.getContentText() || "{}");
+  return { ok: true, id: item.id || move.itemId, path: move.to };
+}
+
+function graphPut_(path, contentBase64) {
+  var check = assertNewJobPhotoPath(path);
+  if (!check.ok) throw new Error(check.reason);
+  graphEnsureFolder_(check.path.split("/").slice(0, -1).join("/"));
   var encoded = check.path.split("/").map(encodeURIComponent).join("/");
   var url = "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/content";
   if (!contentBase64) throw new Error("empty-file");

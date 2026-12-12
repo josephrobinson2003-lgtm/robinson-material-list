@@ -2,10 +2,10 @@
  * The phone calls these routes with its own employee sign-in, never a Microsoft login.
  * Nothing here is live until the server is configured. */
 
-import { assertInsideJobPhotos, jobPhotoPath, photoFileName, stageById, KNOWN_CONTRACTORS } from "./photo-paths.js";
+import { assertInsideJobPhotos, assertNewJobPhotoPath, jobPhotoPath, photoFileName, stageById, CONTRACTOR_FOLDERS } from "./photo-paths.js";
 
 export const PHOTO_ROUTES = [
-  { method: "GET", path: "/api/job-photos/contractors", purpose: "List contractor folders inside Job Photos." },
+  { method: "GET", path: "/api/job-photos/contractors", purpose: "List contractor folders under Jobs, plus any still under Job Photos." },
   { method: "GET", path: "/api/job-photos/contractors/:contractor/jobs", purpose: "List job-address folders for one contractor." },
   { method: "GET", path: "/api/job-photos/contractors/:contractor/jobs/:job/stages/:stage/photos", purpose: "List photos for one stage, with thumbnail ids." },
   { method: "GET", path: "/api/job-photos/photos/:photoId?size=thumb|full", purpose: "Return one thumbnail or the full picture." },
@@ -55,12 +55,14 @@ export function handlePhotoRequest({ method, path, token, tokenDirectory, graphC
       uniqueId: upload && upload.uniqueId
     });
     const placed = jobPhotoPath({
-      contractor: upload && upload.contractor,
+      client: upload && upload.client != null ? upload.client : upload && upload.contractor,
       jobAddress: upload && upload.jobAddress,
       stageLabel: stage && stage.label,
       fileName
     });
-    if (!placed.ok) return { status: 403, error: placed.reason };
+    if (!placed.ok) return { status: placed.reason === "unmatched-contractor" ? 400 : 403, error: placed.reason };
+    const write = assertNewJobPhotoPath(placed.path);
+    if (!write.ok) return { status: 403, error: write.reason };
     const response = {
       status: 202,
       acknowledged: true,
@@ -77,5 +79,5 @@ export function handlePhotoRequest({ method, path, token, tokenDirectory, graphC
 }
 
 export function listKnownContractors() {
-  return KNOWN_CONTRACTORS.slice();
+  return CONTRACTOR_FOLDERS.slice();
 }

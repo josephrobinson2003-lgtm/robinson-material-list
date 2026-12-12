@@ -16,7 +16,7 @@ import { unconfiguredBackend, createBackend } from "../js/backend.js";
 import { postBackend, readDeviceConfig, saveDeviceConfig } from "../js/device-config.js";
 import { privacyClosing, privacyNoticeSeen, markPrivacyNoticeRead, PRIVACY_NOTICE_VERSION } from "../js/privacy-notice.js";
 import { planPhoto, uploadPhoto, photoManifest } from "../js/job-photos.js";
-import { assertInsideJobPhotos, photoFileName } from "../js/photo-paths.js";
+import { assertInsideJobPhotos, assertNewJobPhotoPath, contractorFolderForClient, jobFolderName, jobPhotoPath, photoFileName, resolveJobFolder } from "../js/photo-paths.js";
 import { handlePhotoRequest, photoServiceStatus } from "../js/photo-backend.js";
 import { createWebSecureStore } from "../js/secure-store.js";
 import { geofenceCapabilities } from "../js/native-bridge.js";
@@ -210,7 +210,7 @@ test("photos keep local bytes and do not claim an upload", async () => {
   assert.equal(again.reason, "duplicate");
   const missing = jpegWithDate(null);
   const unknown = await planPhoto({
-    employeeId: "emp_1", job, contractor: "Other", stageId: "trim", bytes: missing, addedAt: new Date("2026-11-11T16:00:00Z"), photos: []
+    employeeId: "emp_1", job, contractor: "Horn Restoration", stageId: "trim", bytes: missing, addedAt: new Date("2026-11-11T16:00:00Z"), photos: []
   });
   assert.equal(unknown.photo.captureTimeKnown, false);
   assert.equal(unknown.photo.filenameDateSource, "added-on-phone");
@@ -266,7 +266,7 @@ test("job photo paths stay inside Job Photos and names are automatic", () => {
   });
   assert.equal(saved.status, 202);
   assert.equal(saved.fileName, named);
-  assert.equal(saved.path, "Job Photos/Scout Roe Construction/123 Main St/Rough-In/" + named);
+  assert.equal(saved.path, "Desktop/Robinson Electrical/Jobs/Scout Roe Construction/123 Main St/Photos/Rough-In/" + named);
   assert.equal(JSON.stringify(saved).includes("refreshToken"), false);
   assert.equal(handlePhotoRequest({
     method: "POST", token: "a", tokenDirectory: directory, graphConfigured: true,
@@ -280,6 +280,30 @@ test("job photo paths stay inside Job Photos and names are automatic", () => {
   const offline = handlePhotoRequest({ method: "GET", token: "a", tokenDirectory: directory, graphConfigured: false, path: "Job Photos/BluSky/1/Rough-In" });
   assert.equal(offline.status, 503);
   assert.equal(offline.photos.length, 0);
+});
+
+test("job photos use the Jobs contractor folder and keep the old Job Photos path readable", () => {
+  assert.equal(contractorFolderForClient("BluSky Restoration").folder, "BluSky");
+  assert.equal(contractorFolderForClient("").folder, "Homeowners");
+  assert.equal(contractorFolderForClient("Horn Restoration").folder, "Horn Restoration");
+  assert.equal(contractorFolderForClient("Collison Contracting").folder, "Collison Contracting");
+  assert.equal(contractorFolderForClient("Acme Roofing").ok, false);
+  assert.equal(jobFolderName("2933 Mockingbird Dr, St. Charles, MO 63301").value, "2933 Mockingbird Dr, St. Charles");
+  assert.equal(jobFolderName("714 Albers Ln, Bethalto, IL 62010").value, "714 Albers Ln, Bethalto IL");
+  assert.equal(jobFolderName("6 Crestwyck Ct, Lake St. Louis").value, "6 Crestwyck Ct, Lake St. Louis");
+  const existing = resolveJobFolder("6 Crestwyck Ct, Lake Saint Louis, MO 63367", ["6 Crestwyck Ct, Lake St. Louis"]);
+  assert.equal(existing.value, "6 Crestwyck Ct, Lake St. Louis");
+  const placed = jobPhotoPath({
+    client: "BluSky Restoration",
+    jobAddress: "2933 Mockingbird Dr, St. Charles, MO 63301",
+    stageLabel: "Rough-In",
+    fileName: "2933 Mockingbird Dr, St. Charles - Rough-In - 2026-12-12 - abc12345.jpg"
+  });
+  assert.equal(placed.path, "Desktop/Robinson Electrical/Jobs/BluSky/2933 Mockingbird Dr, St. Charles/Photos/Rough-In/2933 Mockingbird Dr, St. Charles - Rough-In - 2026-12-12 - abc12345.jpg");
+  assert.equal(assertNewJobPhotoPath(placed.path).ok, true);
+  assert.equal(assertNewJobPhotoPath("Job Photos/BluSky/2933 Mockingbird Dr, St. Charles/Rough-In/a.jpg").ok, false);
+  assert.equal(assertInsideJobPhotos("Job Photos/Other/99 Oak/Finished/99 Oak - Finished - 2026-11-01 - abc12345.jpg").ok, true);
+  assert.equal(assertInsideJobPhotos("Desktop/Robinson Electrical/Accounting/.Proposals/Bid.pdf").ok, false);
 });
 
 test("employees cannot read each other or the owner rollup", () => {
