@@ -1075,3 +1075,116 @@ test("a client maps to a contractor folder only when that folder already exists"
   assert.equal(refused.error, "unmatched-contractor");
   assert.equal(deps.data.graphCalls.some((call) => String(call).indexOf("/Nope/") !== -1), false);
 });
+
+function fileItem(parent, name, extra) {
+  return Object.assign({ ok: true, id: "ITEM123456", name, size: 410478, isFile: true, parentPath: "/drive/root:/" + parent.split("/").map(encodeURIComponent).join("/") }, extra || {});
+}
+
+test("the phone may open proposals and job files, and nothing else in OneDrive", () => {
+  const P = "Desktop/Robinson Electrical/Accounting/.Proposals";
+  const J = "Desktop/Robinson Electrical/Jobs";
+  const ok = (parent, name, extra) => logic.assertJobFileItem(fileItem(parent, name, extra));
+  assert.deepEqual(ok(P, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf").mimeType, "application/pdf");
+  assert.equal(ok(P + "/BluSky", "BluSky - Joe Becerra.pdf").ok, true);
+  assert.equal(ok(P + "/Job Proposals", "Estimate.pdf").ok, true);
+  assert.equal(ok(J + "/BluSky/125 Brookfield Blvd, Wentzville", "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf").ok, true);
+  assert.equal(ok(J + "/BluSky/Completed/125 Brookfield Blvd, Wentzville", "Proposal.pdf").ok, true);
+  assert.equal(ok(J + "/BluSky/125 Brookfield Blvd, Wentzville/T&M", "2026-12-12-TM1.txt").mimeType, "text/plain");
+  assert.equal(ok(J + "/BluSky/Completed/125 Brookfield Blvd, Wentzville/T&M", "2026-12-12-TM1.txt").ok, true);
+  assert.equal(ok(P, "PN3326.pdf.docx").mimeType, "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
+
+  const no = (parent, name, extra) => logic.assertJobFileItem(fileItem(parent, name, extra));
+  assert.equal(no(J + "/BluSky/125 Brookfield Blvd, Wentzville/Photos/Pre-Job", "a.jpg").ok, false);
+  assert.equal(no(J + "/BluSky/125 Brookfield Blvd, Wentzville/Photos/Pre-Job", "a.pdf").ok, false);
+  assert.equal(no(J + "/BluSky/125 Brookfield Blvd, Wentzville/T&M", "bill.pdf").reason, "unsupported-file");
+  assert.equal(no("Desktop/Robinson Electrical/Accounting/Invoices/Active Invoices", "JR14426.pdf").reason, "outside-job-files");
+  assert.equal(no("Desktop/Robinson Electrical/Accounting", "2026_Business_Ledger.pdf").reason, "outside-job-files");
+  assert.equal(no(P + "/BluSky/Deeper", "x.pdf").reason, "outside-job-files");
+  assert.equal(no(J, "loose.pdf").reason, "outside-job-files");
+  assert.equal(no(J + "/BluSky", "loose.pdf").reason, "outside-job-files");
+  assert.equal(no(J + "/Accounting/Payroll/stub", "stub.pdf").reason, "outside-job-files");
+  assert.equal(no("Desktop/Robinson Electrical/Bids/Job", "bid.pdf").reason, "outside-job-files");
+  assert.equal(no("Documents", "notes.pdf").reason, "outside-job-files");
+  assert.equal(no(P, "ledger.xlsx").reason, "unsupported-file");
+  assert.equal(no(P, "noext").reason, "unsupported-file");
+  assert.equal(no(P, "a/b.pdf").ok, false);
+  assert.equal(no(P, "..").ok, false);
+  assert.equal(no(P, "x.pdf", { isFile: false }).reason, "not-a-file");
+  assert.equal(no(P, "x.pdf", { size: 11 * 1024 * 1024 }).reason, "file-too-large");
+  assert.equal(logic.assertJobFileItem({ ok: false, reason: "file-not-found" }).reason, "file-not-found");
+  assert.equal(logic.assertJobFileItem({ ok: true, name: "x.pdf", isFile: true, parentPath: "/drive/root:/Desktop/Robinson%20Electrical/Jobs/../Accounting" }).ok, false);
+  assert.equal(logic.assertJobFileItem({ ok: true, name: "x.pdf", isFile: true, parentPath: "/drive/root:/%E0%A4%A" }).ok, false);
+});
+
+test("the file route needs the employee token, checks the folder first, and returns base64 with a name and type", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const P = "Desktop/Robinson Electrical/Accounting/.Proposals";
+  const items = {
+    GOOD12345: fileItem(P, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", { id: "GOOD12345" }),
+    PHOTO1234: fileItem("Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville/Photos/Pre-Job", "a.pdf", { id: "PHOTO1234" }),
+    BILL12345: fileItem("Desktop/Robinson Electrical/Accounting/Invoices/Active Invoices", "JR1.pdf", { id: "BILL12345" }),
+    BIG123456: fileItem(P, "big.pdf", { id: "BIG123456", size: 20 * 1024 * 1024 })
+  };
+  const make = (extra) => {
+    const deps = memoryDeps({ employees: ada.directory, graph: true });
+    deps.contentCalls = [];
+    deps.graphItemInfo = (id) => items[id] || { ok: false, reason: "file-not-found" };
+    deps.graphItemContent = (id) => { deps.contentCalls.push(id); return { contentBase64: "JVBERi0xLjQK" }; };
+    return Object.assign(deps, extra || {});
+  };
+  const call = (deps, body, token) => logic.handleRequest({ method: "POST", path: "/api/jobs/proposal-file", token: token === undefined ? "ada-token-12345678" : token, body }, deps);
+
+  const deps = make();
+  const good = call(deps, { id: "GOOD12345" });
+  assert.equal(good.status, 200);
+  assert.equal(good.ok, true);
+  assert.equal(good.name, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf");
+  assert.equal(good.mimeType, "application/pdf");
+  assert.equal(good.contentBase64, "JVBERi0xLjQK");
+  assert.deepEqual(deps.contentCalls, ["GOOD12345"]);
+
+  assert.equal(call(make(), { id: "GOOD12345" }, "").status, 401);
+  assert.equal(call(make(), { id: "GOOD12345" }, "wrong-token-123456").status, 401);
+  const unauth = make();
+  call(unauth, { id: "GOOD12345" }, "wrong-token-123456");
+  assert.deepEqual(unauth.contentCalls, []);
+
+  const refused = make();
+  assert.equal(call(refused, { id: "PHOTO1234" }).status, 403);
+  assert.equal(call(refused, { id: "PHOTO1234" }).error, "outside-job-files");
+  assert.equal(call(refused, { id: "BILL12345" }).error, "outside-job-files");
+  assert.equal(call(refused, { id: "BIG123456" }).status, 413);
+  assert.equal(call(refused, { id: "NOPE12345" }).status, 404);
+  assert.equal(call(refused, { id: "NOPE12345" }).error, "file-not-found");
+  assert.equal(call(refused, { id: "../../etc/passwd" }).status, 400);
+  assert.equal(call(refused, { id: "" }).status, 400);
+  assert.equal(call(refused, {}).error, "bad-id");
+  assert.deepEqual(refused.contentCalls, []);
+  assert.equal(JSON.stringify(refused.data.graphCalls).includes("Accounting"), false);
+
+  const off = logic.handleRequest({ method: "POST", path: "/api/jobs/proposal-file", token: "ada-token-12345678", body: { id: "GOOD12345" } }, memoryDeps({ employees: ada.directory }));
+  assert.equal(off.status, 503);
+  assert.equal(off.error, "not-connected");
+
+  const broken = make({ graphItemContent() { throw new Error("graph-500"); } });
+  assert.equal(call(broken, { id: "GOOD12345" }).status, 502);
+  const infoBroken = make({ graphItemInfo() { throw new Error("graph-401"); } });
+  assert.equal(call(infoBroken, { id: "GOOD12345" }).error, "file-unavailable");
+  const empty = make({ graphItemContent() { return { contentBase64: "" }; } });
+  assert.equal(call(empty, { id: "GOOD12345" }).status, 502);
+
+  for (const method of ["PUT", "PATCH", "DELETE"]) {
+    assert.equal(logic.handleRequest({ method, path: "/api/jobs/proposal-file", token: "ada-token-12345678", body: { id: "GOOD12345" } }, make()).status, 403);
+  }
+});
+
+test("the proposal list still carries webUrl so older phones keep working", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory });
+  deps.listJobs = () => [{ jobId: "job_brook", address: "125 Brookfield Blvd, Wentzville, MO 63385", client: "BluSky Restoration", status: "active" }];
+  deps.listProposalFiles = () => ({ ok: true, files: [{ id: "GOOD12345", name: "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", webUrl: "https://onedrive.live.com?cid=1&id=2" }] });
+  const res = logic.handleRequest({ method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(res.files[0].id, "GOOD12345");
+  assert.equal(res.files[0].webUrl, "https://onedrive.live.com?cid=1&id=2");
+});
+

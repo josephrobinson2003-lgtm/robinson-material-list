@@ -130,6 +130,40 @@ function graphListProposals_() {
   return { ok: true, files: files };
 }
 
+/** Read-only: name, size, kind, and parent folder of one item. Logic.js decides whether the phone may open it. */
+function graphItemInfo_(itemId) {
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("bad-path");
+  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId) + "?$select=id,name,size,file,folder,parentReference", {
+    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+    muteHttpExceptions: true
+  });
+  var code = response.getResponseCode();
+  if (code === 404) return { ok: false, reason: "file-not-found" };
+  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  var item = JSON.parse(response.getContentText() || "{}");
+  return {
+    ok: true,
+    id: item.id || "",
+    name: item.name || "",
+    size: item.size,
+    isFile: !!item.file && !item.folder,
+    parentPath: (item.parentReference && item.parentReference.path) || ""
+  };
+}
+
+/** Read-only: the bytes of one item, as base64. Call graphItemInfo_ and the path check first. */
+function graphItemContent_(itemId) {
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("bad-path");
+  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId) + "/content", {
+    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+    muteHttpExceptions: true,
+    followRedirects: true
+  });
+  var code = response.getResponseCode();
+  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  return { contentBase64: Utilities.base64Encode(response.getContent()) };
+}
+
 function photoItemParentAllowed_(parent) {
   var text = String(parent || "");
   if (/accounting|payroll|financial/i.test(text)) return false;

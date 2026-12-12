@@ -14,6 +14,7 @@ import { markPrivacyNoticeRead, privacyNoticeSeen, privacyParagraphs } from "./p
 import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
 import { flushQueue } from "./sync-queue.js";
+import { openJobFile } from "./file-viewer.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
   confirmJob, deletePin, editEntry, emptyState, manualStart, rejectSuggestion, reviewDay,
@@ -38,6 +39,8 @@ let serverJobIds = null;
 let openJobId = "";
 let scopeSeq = 0;
 let jobDetail = null;
+let fileOpenNote = { id: "", text: "" };
+let fileOpenBusy = "";
 let scheduleView = { matched: [], flagged: [], reason: "" };
 let scheduleLoaded = false;
 let ptoMessage = "";
@@ -882,6 +885,7 @@ function draw() {
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
     pickScopeJob(button.getAttribute("data-scope-job") || "");
   }));
+  root.querySelectorAll("[data-open-file]").forEach((button) => button.addEventListener("click", () => openFileFromServer(button)));
   root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
   if ($("job_photo_upload")) $("job_photo_upload").addEventListener("click", () => uploadJobStagePhotos($("job_photo_files") && $("job_photo_files").files));
@@ -1182,6 +1186,54 @@ function listBlock(kind) {
   }).join("");
 }
 
+/** A proposal or T&M file opens through the server, never through a OneDrive page. */
+function fileButtonHtml(file) {
+  if (!file || !file.id) return "<p>" + esc((file && file.name) || "") + "</p>";
+  const busy = fileOpenBusy === file.id;
+  const note = fileOpenNote.id === file.id && fileOpenNote.text ? '<p class="warn" data-file-note="' + esc(file.id) + '">' + esc(fileOpenNote.text) + "</p>" : "";
+  return '<div class="actions"><button type="button" class="btn secondary" data-open-file="' + esc(file.id) + '" data-open-name="' + esc(file.name) + '"' + (busy ? " disabled" : "") + ">" + (busy ? "Opening… " : "Open ") + esc(file.name) + "</button></div>" + note;
+}
+
+async function openFileFromServer(button) {
+  const id = button.getAttribute("data-open-file") || "";
+  if (!id || fileOpenBusy) return;
+  const name = button.getAttribute("data-open-name") || "file";
+  fileOpenBusy = id;
+  fileOpenNote = { id, text: "" };
+  button.disabled = true;
+  button.textContent = "Opening… " + name;
+  const oldNote = document.querySelector('[data-file-note="' + id.replace(/"/g, "") + '"]');
+  if (oldNote) oldNote.remove();
+  let result;
+  try {
+    result = await openJobFile({
+      callBackend,
+      cap: globalThis.Capacitor,
+      openBlob: (blob) => {
+        const url = URL.createObjectURL(blob);
+        const win = window.open(url, "_blank");
+        if (!win) throw new Error("popup-blocked");
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+      }
+    }, { id, name });
+  } catch {
+    result = { ok: false, message: "Could not open that file. Try again, or tell Joe." };
+  }
+  fileOpenBusy = "";
+  if (result.signedOut) return;
+  fileOpenNote = { id, text: result.ok ? "" : result.message };
+  button.disabled = false;
+  button.textContent = "Open " + name;
+  if (!result.ok && result.message) {
+    const note = document.createElement("p");
+    note.className = "warn";
+    note.setAttribute("data-file-note", id);
+    note.textContent = result.message;
+    const holder = button.closest(".actions");
+    if (holder && holder.parentNode) holder.parentNode.insertBefore(note, holder.nextSibling);
+  }
+}
+
 function jobDetailHtml() {
   if (!openJobId) return "";
   const job = (jobs.jobs || []).find((item) => item.jobId === openJobId);
@@ -1193,21 +1245,11 @@ function jobDetailHtml() {
     : (proposalFailed
       ? "<p>Proposal lookup failed (" + esc(jobDetail.proposalReason) + "). Tap the job again to retry.</p>"
       : (files.length
-        ? files.map((file) => {
-          const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
-          return href
-            ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
-            : "<p>" + esc(file.name) + "</p>";
-        }).join("")
+        ? files.map((file) => fileButtonHtml(file)).join("")
         : "<p>No proposal was found for this job.</p>"));
   const tmFiles = (jobDetail && jobDetail.tmFiles) || [];
   const tmFileNote = tmFiles.length
-    ? tmFiles.map((file) => {
-      const href = /^https:\/\//i.test(file.webUrl || "") ? file.webUrl : "";
-      return href
-        ? '<p><a href="' + esc(href) + '" target="_blank" rel="noopener">' + esc(file.name) + "</a></p>"
-        : "<p>" + esc(file.name) + "</p>";
-    }).join("")
+    ? tmFiles.map((file) => fileButtonHtml(file)).join("")
     : "<p>No T&amp;M file is in this job's folder yet.</p>";
   const fileButton = canEditJobs && job
     ? (job.status === "filed"
