@@ -188,3 +188,51 @@ function graphPut_(path, contentBase64) {
   var item = JSON.parse(response.getContentText() || "{}");
   return { ok: true, path: check.path, id: item.id || "", uploadedAt: item.createdDateTime || new Date().toISOString() };
 }
+
+/** Read the owner's price-free scope files (Accounting/Scopes/JR#####.txt). Read only; cached for five minutes. */
+function graphReadScopes_() {
+  var cache = null;
+  try {
+    cache = CacheService.getScriptCache();
+    var hit = cache.get("scope-files-v1");
+    if (hit) return { ok: true, files: JSON.parse(hit) };
+  } catch (err) { cache = null; }
+  var check = assertScopesRead(SCOPES_FOLDER);
+  if (!check.ok) throw new Error(check.reason);
+  var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+  var token = microsoftService_().getAccessToken();
+  var items = [];
+  var url = "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children?$select=id,name,folder&$top=100";
+  var pages = 0;
+  while (url && pages < 4) {
+    pages += 1;
+    if (url.indexOf("https://graph.microsoft.com/") !== 0) break;
+    var response = UrlFetchApp.fetch(url, { headers: { Authorization: "Bearer " + token }, muteHttpExceptions: true });
+    var code = response.getResponseCode();
+    if (code === 404) return { ok: true, files: [] };
+    if (code < 200 || code >= 300) throw new Error("graph-" + code);
+    var listed = JSON.parse(response.getContentText() || "{}");
+    ((listed && listed.value) || []).forEach(function (item) {
+      if (item && !item.folder && /^JR\d{3,7}\.txt$/i.test(item.name || "")) items.push({ id: item.id, name: item.name });
+    });
+    url = (listed && listed["@odata.nextLink"]) || "";
+  }
+  var requests = items.map(function (item) {
+    return {
+      url: "https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(item.id) + "/content",
+      headers: { Authorization: "Bearer " + token },
+      muteHttpExceptions: true,
+      followRedirects: true
+    };
+  });
+  var responses = requests.length ? UrlFetchApp.fetchAll(requests) : [];
+  var files = [];
+  responses.forEach(function (res, index) {
+    var status = res.getResponseCode();
+    if (status >= 200 && status < 300) files.push({ name: items[index].name, text: res.getContentText() });
+  });
+  if (cache) {
+    try { cache.put("scope-files-v1", JSON.stringify(files), 300); } catch (err2) { /* too big to cache: read again next time */ }
+  }
+  return { ok: true, files: files };
+}

@@ -15,7 +15,10 @@ var SCOPE_HEADERS = ["jobId", "address", "lat", "lng", "contractor", "tasksJson"
 
 var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt"];
 
-/** Read-only. These two folders only. Nothing else under Accounting is opened, and nothing here is written. */
+/** Read-only JR scope files. Nothing in this folder is written. */
+var SCOPES_FOLDER = "Desktop/Robinson Electrical/Accounting/Scopes";
+
+/** Read-only. These two proposal folders only. Bids, invoices, and the rest of Accounting stay closed, and nothing here is written. */
 var PROPOSAL_FOLDERS = [
   "Desktop/Robinson Electrical/Accounting/.Proposals",
   "Desktop/Robinson Electrical/Accounting/.Proposals/Job Proposals"
@@ -629,7 +632,8 @@ function jobIdForLabel(label) {
   return "job_" + hex;
 }
 
-function sanitizeScopeTasks(input) {
+function sanitizeScopeTasks(input, maxLen) {
+  var limit = maxLen > 0 ? maxLen : 240;
   var lines = Object.prototype.toString.call(input) === "[object Array]" ? input : String(input || "").split(/\r?\n/);
   var tasks = [];
   for (var i = 0; i < lines.length; i++) {
@@ -639,7 +643,7 @@ function sanitizeScopeTasks(input) {
     text = text.replace(/\$\s*\d[\d,]*(?:\.\d+)?/g, "");
     text = text.replace(/\s{2,}/g, " ").replace(/[\s,;:\-–—]+$/g, "").trim();
     if (!text || isFinancialLine(text)) continue;
-    tasks.push(text.slice(0, 240));
+    tasks.push(text.slice(0, limit));
   }
   return tasks;
 }
@@ -1040,6 +1044,91 @@ function markPtoNotified(rows, requestIds, at) {
   });
 }
 
+/** The owner's price-free scope files: Accounting/Scopes/JR#####.txt. Read only. */
+function assertScopesRead(path) {
+  var text = String(path || "").trim().replace(/\\/g, "/");
+  if (text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
+  if (text !== SCOPES_FOLDER) return { ok: false, reason: "outside-scopes" };
+  return { ok: true, path: text };
+}
+
+var SCOPE_SUFFIX_ = { street: "street", st: "street", drive: "drive", dr: "drive", circle: "circle", cir: "circle", court: "court", ct: "court", lane: "lane", ln: "lane", avenue: "avenue", ave: "avenue", boulevard: "boulevard", blvd: "boulevard", road: "road", rd: "road", place: "place", pl: "place", way: "way", terrace: "terrace", ter: "terrace" };
+
+function scopeWords_(text) {
+  var raw = String(text || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (!raw) return [];
+  return raw.split(" ").map(function (word) { return SCOPE_SUFFIX_.hasOwnProperty(word) ? SCOPE_SUFFIX_[word] : word; });
+}
+
+/** One scope file: first line is the JR number, then customer and address, then the Scope of Work. */
+function parseScopeFile(name, text) {
+  var lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/);
+  var header = String(lines[0] || "").trim();
+  var numberMatch = /^\s*(JR\d{3,7})\b/i.exec(header) || /^(JR\d{3,7})/i.exec(String(name || ""));
+  if (!numberMatch) return { ok: false };
+  var start = 1;
+  for (var i = 1; i < lines.length; i++) {
+    if (/^\s*scope of work\s*:?\s*$/i.test(lines[i])) { start = i + 1; break; }
+  }
+  var items = [];
+  var current = null;
+  var prevEnd = true;
+  for (var j = start; j < lines.length; j++) {
+    var line = String(lines[j] || "").replace(/[ \t]+/g, " ").trim();
+    if (!line) { current = null; prevEnd = true; continue; }
+    var bullet = /^[•·*\-]\s+/.test(line);
+    var heading = /^\d+\.\s+\S/.test(line) || (/^[A-Z0-9 &\/,.:()\-]{6,70}$/.test(line) && !/[a-z]/.test(line));
+    var continues = current !== null && !bullet && !heading && (/^[a-z(]/.test(line) || !prevEnd);
+    if (continues) {
+      items[items.length - 1] += " " + line;
+    } else {
+      items.push(line.replace(/^[•·*\-]\s+/, ""));
+      current = true;
+    }
+    prevEnd = /[.:;]$/.test(line);
+  }
+  var after = header.replace(/^\s*JR\d{3,7}\s*[–—-]?\s*/i, "");
+  return { ok: true, number: numberMatch[1].toUpperCase(), headerWords: " " + scopeWords_(after).join(" ") + " ", tasks: items };
+}
+
+function scopeNumbersFor_(jobId, job) {
+  var numbers = [];
+  var texts = [jobId, job && job.address, job && job.jobNumber, job && job.number, job && job.jr];
+  texts.forEach(function (value) {
+    var hit = /JR\d{3,7}/i.exec(String(value || ""));
+    if (hit && numbers.indexOf(hit[0].toUpperCase()) === -1) numbers.push(hit[0].toUpperCase());
+  });
+  return numbers;
+}
+
+/** Fallback when the Scopes sheet has nothing for a job: look in the owner's scope files by JR number, then by street address. One clear match only; never a guess. */
+function scopeFromFiles(query, deps) {
+  var jobId = String((query && query.jobId) || "");
+  if (!jobId || !deps || !deps.listScopeFiles) return { scope: null, reason: "no-scope" };
+  var job = null;
+  try {
+    var jobs = deps.listJobs ? deps.listJobs() : [];
+    for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId) { job = jobs[i]; break; }
+  } catch (err) { job = null; }
+  var listed;
+  try { listed = deps.listScopeFiles(); } catch (err2) { return { scope: null, reason: "no-scope" }; }
+  var parsed = ((listed && listed.files) || []).map(function (file) { return parseScopeFile(file.name, file.text); }).filter(function (item) { return item.ok && item.tasks.length; });
+  var numbers = scopeNumbersFor_(jobId, job);
+  var hits = parsed.filter(function (item) { return numbers.indexOf(item.number) !== -1; });
+  if (!hits.length && job && job.address) {
+    var words = scopeWords_(String(job.address).split(",")[0]);
+    if (words.length >= 3 && /^\d+$/.test(words[0])) {
+      var needle = " " + words.join(" ") + " ";
+      hits = parsed.filter(function (item) { return item.headerWords.indexOf(needle) !== -1; });
+    }
+  }
+  if (hits.length > 1) return { scope: null, reason: "ambiguous" };
+  if (hits.length !== 1) return { scope: null, reason: "no-scope" };
+  var tasks = sanitizeScopeTasks(hits[0].tasks, 700);
+  if (!tasks.length) return { scope: null, reason: "no-scope" };
+  return { scope: { jobId: jobId, address: String((job && job.address) || ""), tasks: tasks }, reason: "scope-file" };
+}
+
 function assertProposalRead(path) {
   var text = String(path || "").trim().replace(/\\/g, "/");
   if (text.indexOf("..") !== -1 || text.indexOf("//") !== -1) return { ok: false, reason: "path-traversal" };
@@ -1371,7 +1460,14 @@ function handleRequest(req, deps) {
 
   if ((req.method === "GET" || req.method === "POST") && path === "/api/scope") {
     var found = matchScope(deps.listScopes ? deps.listScopes() : [], scopeQuery(req));
-    return { status: 200, scope: publicScope(found.row), reason: found.reason };
+    var shown = publicScope(found.row);
+    var why = found.reason;
+    if (!shown && why === "no-scope") {
+      var fromFile = scopeFromFiles(scopeQuery(req), deps);
+      if (fromFile.scope) return { status: 200, scope: fromFile.scope, reason: "scope-file" };
+      why = fromFile.reason || why;
+    }
+    return { status: 200, scope: shown, reason: why };
   }
 
   if (path.indexOf("/api/job-photos") === 0) return handlePhotoRoute(req, deps, employee, path);

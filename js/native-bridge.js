@@ -40,8 +40,14 @@ export async function requestNativeLocation() {
 export async function geofenceCapabilities() {
   const native = getNativeGeofence();
   if (!native) return webTrackingStatus();
-  const status = await native.getCapabilities();
-  return { ...webTrackingStatus(), ...status, deviceTested: false };
+  try {
+    const status = await native.getCapabilities();
+    return { ...webTrackingStatus(), ...status, deviceTested: false };
+  } catch {
+    /* The Android build lists the geofence plugin but does not contain it, so
+       Capacitor rejects with "not implemented". Treat that like a browser. */
+    return webTrackingStatus();
+  }
 }
 
 export async function armTracking(pins, dutyDate) {

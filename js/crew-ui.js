@@ -87,8 +87,14 @@ export async function startCrewApp() {
   await refreshSharedJobs();
   const flushed = await flushQueue(state, unconfiguredBackend());
   state = flushed.state;
-  tracking = await geofenceCapabilities();
-  await drainNativeEvents();
+  try {
+    tracking = await geofenceCapabilities();
+  } catch {
+    tracking = null;
+  }
+  try {
+    await drainNativeEvents();
+  } catch { /* saved native events can wait for the next launch */ }
   draw();
   paintHoliday(themeOverride);
   setInterval(paintClock, 1000);
@@ -1506,7 +1512,12 @@ function startKind(kind, labelOverride) {
 async function drainNativeEvents() {
   const native = getNativeGeofence();
   if (!native || typeof native.getPendingEvents !== "function") return;
-  const pending = await native.getPendingEvents();
+  let pending;
+  try {
+    pending = await native.getPendingEvents();
+  } catch {
+    return;
+  }
   const events = (pending && pending.events) || [];
   for (const event of events) {
     const result = applyGeofenceEvent(state, event);
@@ -1795,9 +1806,19 @@ if (typeof document !== "undefined") {
   });
   window.addEventListener("DOMContentLoaded", () => {
     bindTabs();
+    /* Paint the holiday theme first so it shows even if startup fails later. */
+    try { paintHoliday(themeOverride); } catch { /* theme is decoration only */ }
     startCrewApp().catch(() => {
+      try { paintHoliday(themeOverride); } catch { /* theme is decoration only */ }
       const root = document.getElementById("crew_panels");
-      if (root) root.textContent = "Timecards could not open on this phone.";
+      if (!root) return;
+      /* If the panels were already drawn, keep them instead of blanking the app. */
+      if (root.querySelector("#timecards_panel")) return;
+      try {
+        draw();
+      } catch {
+        root.textContent = "Timecards could not open on this phone.";
+      }
     });
   });
 }

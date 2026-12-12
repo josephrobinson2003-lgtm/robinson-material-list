@@ -165,6 +165,10 @@ function liveDeps() {
       if (unmatched.length) Logger.log("Unmatched proposals: " + unmatched.join(" | "));
       if (ambiguous.length) Logger.log("Ambiguous proposals: " + ambiguous.join(" | "));
     },
+    listScopeFiles: function () {
+      if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
+      return graphReadScopes_();
+    },
     listJobEvents: function () { return listJobEvents_(); },
     graphConfigured: function () { return microsoftConfigured_(); },
     graphList: function (path) { return graphChildren_(path); },

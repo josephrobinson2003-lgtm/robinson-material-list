@@ -6,9 +6,13 @@ ext {
 }
 buildscript {
     repositories { google(); mavenCentral() }
-    dependencies { classpath 'com.android.tools.build:gradle:8.13.0' }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.2.20'
+    }
 }
 apply plugin: 'com.android.library'
+apply plugin: 'kotlin-android'
 android {
     namespace = "com.robinsonelectrical.geofence"
     compileSdk = 36
@@ -26,6 +30,6 @@ repositories { google(); mavenCentral() }
 dependencies {
     implementation project(':capacitor-android')
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
-    implementation "androidx.security:security-crypto:1.0.0"
+    implementation "androidx.security:security-crypto:1.1.0-alpha06"
     implementation "com.google.android.gms:play-services-location:21.3.0"
 }

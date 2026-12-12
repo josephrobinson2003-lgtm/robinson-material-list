@@ -924,3 +924,56 @@ test("photo paths follow the Jobs folder tree and the migration does not guess",
   assert.equal(applied.moved.some((row) => String(row.to).indexOf("Taylor") !== -1), false);
   assert.equal(applied.moved.some((row) => String(row.to).indexOf("Barton") !== -1), false);
 });
+
+test("scope falls back to the owner's scope files by JR number, then by street address", () => {
+  const fixture = (name) => ({ name, text: readFileSync(new URL("./fixtures/" + name, import.meta.url), "utf8") });
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: added.directory });
+  const eason = jobIdForLabel("1222 Scenic Dr, Herculaneum, MO 63048");
+  const lake = jobIdForLabel("29 Lakemont Drive, St. Charles");
+  const unknown = jobIdForLabel("500 Nowhere Rd");
+  deps.listScopes = () => [];
+  deps.listJobs = () => [
+    { jobId: eason, address: "1222 Scenic Dr, Herculaneum, MO 63048", status: "active" },
+    { jobId: lake, address: "29 Lakemont Drive, St. Charles", status: "active" },
+    { jobId: unknown, address: "500 Nowhere Rd", status: "active" }
+  ];
+  deps.listScopeFiles = () => ({ ok: true, files: [fixture("JR11526.txt"), fixture("JR10026.txt"), fixture("JR13526.txt")] });
+  const ask = (body) => logic.handleRequest({ method: "POST", path: "/api/scope", token: "ada-token-12345678", body }, deps);
+
+  const byAddress = ask({ jobId: eason });
+  assert.equal(byAddress.reason, "scope-file");
+  assert.equal(Object.keys(byAddress.scope).sort().join(","), "address,jobId,tasks");
+  assert.ok(byAddress.scope.tasks.length >= 5);
+  assert.ok(byAddress.scope.tasks[0].startsWith("Remove the existing 200 amp main breaker panel"));
+  assert.ok(Math.max(...byAddress.scope.tasks.map((task) => task.length)) > 240, "long tasks are not cut at 240 characters");
+  assert.equal(JSON.stringify(byAddress).includes("$"), false);
+  assert.equal(JSON.stringify(byAddress).includes("SCOPE OF WORK"), false);
+
+  const abbreviated = ask({ jobId: lake });
+  assert.equal(abbreviated.reason, "scope-file");
+  assert.ok(abbreviated.scope.tasks[0].includes("Ameren"));
+
+  const byNumber = ask({ jobId: "JR13526" });
+  assert.equal(byNumber.reason, "scope-file");
+
+  const none = ask({ jobId: unknown });
+  assert.equal(none.scope, null);
+  assert.equal(none.reason, "no-scope");
+
+  deps.listScopes = () => [{ jobId: eason, address: "1222 Scenic Dr", tasksJson: JSON.stringify(["Sheet task"]) }];
+  assert.equal(ask({ jobId: eason }).scope.tasks[0], "Sheet task");
+  deps.listScopes = () => [];
+
+  deps.listScopeFiles = () => { throw new Error("graph-401"); };
+  assert.equal(ask({ jobId: eason }).scope, null);
+  deps.listScopeFiles = () => ({ ok: true, files: [{ name: "JR20000.txt", text: "JR20000 \u2013 A \u2013 1222 Scenic Dr\n\nSCOPE OF WORK\n\u2022 One\n" }, fixture("JR11526.txt")] });
+  assert.equal(ask({ jobId: eason }).reason, "ambiguous");
+
+  const priced = logic.parseScopeFile("JR99999.txt", "JR99999 \u2013 Cust \u2013 1 Main St\n\nSCOPE OF WORK\n\u2022 Install panel $1,200\n\u2022 Total $5,000\nwrapped line\n\u2022 Mount it\n");
+  assert.equal(priced.number, "JR99999");
+  assert.equal(JSON.stringify(logic.sanitizeScopeTasks(priced.tasks, 700)), JSON.stringify(["Install panel", "Mount it"]));
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes").ok, true);
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Invoices").ok, false);
+  assert.equal(logic.assertScopesRead("Desktop/Robinson Electrical/Accounting/Scopes/../Invoices").ok, false);
+});

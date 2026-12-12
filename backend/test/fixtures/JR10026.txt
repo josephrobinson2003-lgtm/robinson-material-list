@@ -1,0 +1,19 @@
+JR10026 – 29 Lakemont Dr, St. Charles, MO 63304 – Homeowner
+
+SCOPE OF WORK
+• Coordinate the power shut-off and reconnect with Ameren Missouri for the panel change.
+• Remove the existing Sylvania surface-mounted main breaker panel and install a new Siemens 100 amp main breaker load center
+(30-space/48-circuit, plug-on neutral) in the same location.
+• Reconnect the existing aluminum service entrance cable to the new main breaker, with oxide inhibitor on aluminum conductors and
+all terminations torqued to manufacturer specifications.
+• Reconnect all existing branch circuits (approximately 12 single-pole and 3 two-pole circuits) to new Siemens breakers of matching
+size, with new cable connectors and short conductor extensions where needed.
+• Re-terminate the existing EMT conduit and conduit-body (LB) entries into the new panel with new fittings and extended conductors
+as needed.
+• Furnish and install a Siemens Type 2 whole-home surge protective device at the panel.
+• Grounding and bonding to the current NEC: new water-pipe grounding electrode conductor (#2 aluminum, approximately 70 ft) with
+listed clamps at the water service entrance.
+• Drive one new outside ground rod, ground the meter base, and install an intersystem bonding bridge.
+• Label the new panel directory, energize and test every circuit, and clean up.
+• Obtain the St. Charles County electrical permit (fee included) and schedule the inspection.
+• All work performed to current NEC and local requirements.

@@ -1,0 +1,27 @@
+JR11526 – Kelly Eason – 1222 Scenic Dr, Herculaneum, MO 63048
+
+SCOPE OF WORK
+• Remove the existing 200 amp main breaker panel and install a new Siemens 225 amp main-lug panel (40-space / 60-circuit) on the foundation
+wall, mounted on a new backboard. The meter-main is the main disconnect for this service.
+• Replace the existing outdoor meter base with a new 200 amp meter-main combo (meter base with built-in 200 amp main disconnect), rated for
+overhead or underground service, with Ameren-approved ringless lever bypass.
+• Install a 2-inch rigid conduit (RMC) service mast/riser for the overhead service, with weatherhead, roof flashing and mast supports.
+• Feed the new panel from the meter-main with approximately 15 feet of 4/0 aluminum SER (4/0-4/0-4/0-2/0 with ground), landed at the
+main-lug panel with all terminations torqued to manufacturer specifications.
+• Pipe the SER inside with approximately 5 feet of 2-inch PVC, a 2-inch PVC LB, and straps.
+• Reconnect all existing branch circuits to new standard Siemens breakers of matching size, with new cable connectors and short wire
+extensions where needed.
+• Furnish and install a Siemens whole-home surge protective device at the new panel on its own breaker.
+• Grounding and bonding to code as needed: ground rods, grounding electrode conductor and intersystem bonding bridge.
+• 60 amp hot tub feed: new 60 amp 2-pole breaker in the new panel, approximately 125 ft of 6/3 copper cable with ground through the home to
+a junction box, then 6 AWG copper THHN (two hots and a neutral) with an insulated copper ground in approximately 20 ft of liquidtight
+(Sealtight) flexible conduit, strapped and secured to the concrete retaining wall. This run is not trenched or buried.
+• Furnish and install an outdoor spa panel with a 60 amp GFCI breaker at the hot tub location.
+• 30 amp spa outlet: new 30 amp 2-pole GFCI breaker in the new panel, approximately 125 ft of 10/3 copper cable to a junction box, then 10
+AWG copper THHN in approximately 20 ft of liquidtight (Sealtight) flexible conduit on the opposite side of the hot tub from the 60 amp feed, to
+a weatherproof 30 amp, 240 volt outlet with an in-use cover. This run is not trenched or buried.
+• Furnish and install a Siemens 60 amp non-fused outdoor disconnect for the 30 amp spa outlet circuit, in addition to the 30 amp GFCI breaker
+in the panel.
+• Label the new panel directory, energize and test every circuit and both GFCI breakers, and clean up.
+• Obtain the City of Herculaneum electrical permit (fee included) and schedule the inspections, coordinate with Ameren Missouri for meter
+removal and reconnection, and perform all work to current NEC and local requirements.
