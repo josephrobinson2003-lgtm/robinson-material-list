@@ -105,7 +105,7 @@ Jarred's record, if he was added before this change, does not get those numbers 
 
 A revoked or unknown token is rejected on timecards, materials, photos, and PTO. The phone signs out and clears the cached hours and PTO. The PTO rows stay in the Pto sheet.
 
-Run `installPtoReminderTrigger` once. It emails RobinsonElectricalLlc@gmail.com each morning when an approved day off is 14 days away, and also if an approval inside that window was not already announced. A request starts as pending. It is not on the calendar and it is not taken out of the balance. On the PTO tab, a token with role owner or admin (`setEmployeeRole`) sees Approve and Deny. Approving stores the row as scheduled, books the company calendar, and the balance then includes those hours. Denying stores denied and leaves the balance unchanged. A request already stored as scheduled stays booked; nothing rewrites those rows. Approving with less than 14 days' notice emails immediately. Cancelling a future approved day deletes that event. The event text is the date and the hours only. No new script property and no new Pto column.
+Run `installPtoReminderTrigger` once. It emails RobinsonElectricalLlc@gmail.com each morning when an approved day off is 14 days away, and also if an approval inside that window was not already announced. A request starts as pending. It is not on the calendar and it is not taken out of the balance. On the PTO tab, a token with role owner or admin (`setEmployeeRole`) sees Approve and Deny. Approving stores the row as scheduled, writes the event on Joe's calendar (`JOB_CALENDAR_ID`, the same calendar as job events), and the balance then includes those hours. Vacation hours and paid-holiday hours are separate. A request is vacation unless the phone marks it Paid holiday. The Pto sheet gains a `kind` column; a blank kind stays vacation. Denying stores denied and leaves both balances unchanged. A request already stored as scheduled stays booked. Approving with less than 14 days' notice emails immediately. Cancelling a future approved day deletes that event from Joe's calendar. If the calendar id is missing or the calendar is not shared, the approval still saves and the phone says the calendar did not update. The Sunday timecard email also lists pending requests, approved days in the next 14 days, and each person's vacation and holiday balances. The allowance is the full year amount from each person's start date. There is no monthly accrual until Joe sets a rate.
 
 Redeploy after pasting `Logic.js`, `Code.js`, and `Store.js`. Approve the calendar permission when Apps Script asks. `ensureCompanySheet` adds a Pto tab.
 
@@ -144,7 +144,7 @@ Joe's jobs live on his personal calendar, `josephrobinson2003@gmail.com`, in Ame
 
 1. In Google Calendar, open that calendar's settings and copy the Calendar ID. It is often `josephrobinson2003@gmail.com`.
 2. Share the calendar with RobinsonElectricalLlc@gmail.com and choose **Make changes to events**.
-3. Script property `JOB_CALENDAR_ID` = that calendar id.
+3. Script property `JOB_CALENDAR_ID` = that calendar id. Approved PTO uses this same id. It is not written to the company account's own calendar.
 4. Run `installJobCalendarTrigger` once. It schedules `syncJobCalendar` every hour. Pasting the script does not create the trigger.
 5. Until the share and the property are both in place, the phone says the calendar is not connected and the sync returns `calendar-id-missing` or `calendar-not-shared`. It does not write to the company calendar that PTO already uses.
 

@@ -8,7 +8,7 @@ import { photoServiceStatus } from "./photo-backend.js";
 import { armTracking, geofenceCapabilities, getNativeGeofence, requestNativeLocation, suggestJobFromFix } from "./native-bridge.js";
 import { addressPinsFromServer, combinePins } from "./geofence-policy.js";
 import { resolveTheme, themeBanner, themeDecor, themeGreeting, themeRing, PREVIEW_IDS, previewLabel } from "./holiday-theme.js";
-import { cancelPtoRequest, forgetEmployeeSession, formatPtoDay, mergePtoRequests, normalizePolicy, schedulePtoRequest, summarizePto } from "./pto.js";
+import { calendarFailureText, cancelPtoRequest, forgetEmployeeSession, formatPtoDay, mergePtoRequests, normalizePolicy, schedulePtoRequest, summarizePto } from "./pto.js";
 import { markPrivacyNoticeRead, privacyNoticeSeen, privacyParagraphs } from "./privacy-notice.js";
 import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
@@ -40,6 +40,7 @@ let scheduleView = { matched: [], flagged: [], reason: "" };
 let scheduleLoaded = false;
 let ptoMessage = "";
 let ptoPending = [];
+let ptoRoster = [];
 let canApprovePto = false;
 let ptoMonth = "";
 let ptoQuiet = false;
@@ -442,12 +443,18 @@ function ptoScreen() {
       <div><span>Start date</span><b>${esc(formatPtoDay(summary.renewalDate))}</b><span>${esc(renewsLabel)}</span></div>
     </div>
     <p class="hint">${esc(startLabel)}. ${esc(renewsLabel)}.</p>
-    <p class="hint">Paid holidays are separate: ${esc(String(summary.holidayHours))} hours a year. They are not part of this vacation balance. No pay rate is shown.</p>
+    <p class="hint">Paid holidays are separate: ${esc(summary.holidayUsedHours == null ? "—" : summary.holidayUsedHours + " used")} of ${esc(String(summary.holidayHours))} hours, ${esc(summary.holidayRemainingHours == null ? "—" : summary.holidayRemainingHours + " left")}. They are not part of this vacation balance. No pay rate is shown.</p>
     <p class="hint">${esc(ptoMessage)}</p>
   </section>
   ${canApprovePto ? ptoApproveHtml() : ""}
+  ${canApprovePto ? ptoRosterHtml() : ""}
   <section class="card"><h2>Schedule a day</h2>
     <p class="hint">A request stays pending until Joe approves it. Pending and denied days stay in the balance.</p>
+    <label class="f" for="pto_kind">This time is</label>
+    <select class="t" id="pto_kind">
+      <option value="vacation">Vacation</option>
+      <option value="holiday">Paid holiday</option>
+    </select>
     <label class="f" for="pto_hours">Hours</label>
     <select class="t" id="pto_hours">
       <option value="8">Full day (8 hours)</option>
@@ -502,9 +509,21 @@ function ptoDecisionWord(row) {
 function ptoApproveHtml() {
   const rows = (ptoPending || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
   const body = rows.length ? rows.map((row) => {
-    return '<article class="visit"><b>' + esc(row.employeeName || "Employee") + "</b> " + esc(formatPtoDay(row.date) || row.date) + "<p>" + esc(row.hours) + ' hours · Pending</p><div class="actions"><button type="button" class="btn" data-pto-approve="' + esc(row.requestId) + '">Approve</button><button type="button" class="btn secondary" data-pto-deny="' + esc(row.requestId) + '">Deny</button></div></article>';
+    return '<article class="visit"><b>' + esc(row.employeeName || "Employee") + "</b> " + esc(formatPtoDay(row.date) || row.date) + "<p>" + esc(row.hours) + " " + (row.kind === "holiday" ? "holiday" : "vacation") + ' hours · Pending</p><div class="actions"><button type="button" class="btn" data-pto-approve="' + esc(row.requestId) + '">Approve</button><button type="button" class="btn secondary" data-pto-deny="' + esc(row.requestId) + '">Deny</button></div></article>';
   }).join("") : "<p>No requests are waiting.</p>";
-  return '<section class="card"><h2>Approve time off</h2><p class="hint">Approving books the day and takes the hours from that person\'s balance. Denying leaves the balance as it is.</p>' + body + "</section>";
+  return '<section class="card"><h2>Approve time off</h2><p class="hint">Approving books the day on Joe\'s calendar and takes the hours from that person\'s balance. A paid holiday comes out of holiday hours. Denying leaves the balance as it is.</p>' + body + "</section>";
+}
+
+function ptoRosterHtml() {
+  const rows = ptoRoster || [];
+  if (!rows.length) return '<section class="card"><h2>Crew PTO</h2><p>No employees yet.</p></section>';
+  const body = rows.map((person) => {
+    if (!person.configured) return "<p><b>" + esc(person.name || "Employee") + "</b> PTO is not set up.</p>";
+    const days = (person.days || []).filter((day) => day.status === "scheduled" || day.status === "pending").slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
+    const list = days.length ? days.map((day) => esc(day.date) + " " + esc(day.hours) + "h " + (day.kind === "holiday" ? "holiday" : "vacation") + " " + esc(day.status)).join("; ") : "No open days.";
+    return "<p><b>" + esc(person.name || "Employee") + "</b> Vacation " + esc(person.remainingHours) + " left (" + esc(person.usedHours) + " used of " + esc(person.allowanceHours) + "). Holiday " + esc(person.holidayRemainingHours) + " left (" + esc(person.holidayUsedHours) + " used of " + esc(person.holidayHours) + "). " + list + "</p>";
+  }).join("");
+  return '<section class="card"><h2>Crew PTO</h2>' + body + "</section>";
 }
 
 function ptoList(today) {
@@ -514,7 +533,8 @@ function ptoList(today) {
     const when = row.status === "pending" || row.status === "denied" ? ptoDecisionWord(row) : (row.date < today ? "Taken" : "Approved");
     const cancel = row.status !== "denied" && row.date >= today ? '<button type="button" class="textlink" data-pto-cancel="' + esc(row.requestId) + '">Cancel</button>' : "";
     const sync = row.status === "pending" && row.syncStatus === "uploaded" ? "Waiting for approval" : (row.status === "denied" ? "Not taken from the balance" : ptoStatusWord(row));
-    return '<article class="visit"><b>' + esc(row.date) + '</b> <span class="pill">' + when + '</span><p>' + esc(row.hours) + " hours · " + esc(sync) + "</p>" + cancel + "</article>";
+    const pool = row.kind === "holiday" ? "holiday" : "vacation";
+    return '<article class="visit"><b>' + esc(row.date) + '</b> <span class="pill">' + when + '</span><p>' + esc(row.hours) + " " + pool + " hours · " + esc(sync) + "</p>" + cancel + "</article>";
   }).join("");
 }
 
@@ -531,7 +551,7 @@ async function syncPto() {
     if (row.syncStatus === "uploaded" || row.status === "denied") continue;
     const path = row.status === "cancelled" ? "/api/pto/cancel" : "/api/pto/schedule";
     try {
-      const remote = await callBackend(path, { requestId: row.requestId, date: row.date, hours: row.hours });
+      const remote = await callBackend(path, { requestId: row.requestId, date: row.date, hours: row.hours, kind: row.kind === "holiday" ? "holiday" : "vacation" });
       if (remote.signedOut) return { signedOut: true };
       if (remote.data && remote.data.error === "pto-not-set") {
         state.ptoPolicy = { configured: false };
@@ -554,6 +574,7 @@ async function syncPto() {
         if (listed.data.policy) state.ptoPolicy = listed.data.policy;
         canApprovePto = listed.data.canApprove === true;
         ptoPending = Array.isArray(listed.data.pending) ? listed.data.pending : [];
+        ptoRoster = Array.isArray(listed.data.roster) ? listed.data.roster : [];
         if (Array.isArray(listed.data.requests)) state.ptoRequests = mergePtoRequests(state.ptoRequests, listed.data.requests);
       }
   } catch { /* keep the phone copy */ }
@@ -579,7 +600,8 @@ async function onPtoDate(date, hours) {
     restoreTab();
     return;
   }
-  const result = schedulePtoRequest(state.ptoRequests, { date, hours: Number(hours) }, today);
+  const kind = $("pto_kind") && $("pto_kind").value === "holiday" ? "holiday" : "vacation";
+  const result = schedulePtoRequest(state.ptoRequests, { date, hours: Number(hours), kind }, today);
   if (!result.ok) {
     ptoMessage = result.reason === "past-date" ? "Pick today or a later day." : "That day is already scheduled.";
     draw();
@@ -609,7 +631,8 @@ async function onPtoDecision(requestId, decision) {
   const error = remote.data && remote.data.error;
   if (error === "owner-only") ptoMessage = "Only Joe can approve time off.";
   else if (remote.acknowledged) {
-    ptoMessage = decision === "approve" ? "Approved. The day is booked and the hours come out of the balance." : "Denied. Those hours stay in the balance.";
+    const calendarNote = decision === "approve" ? calendarFailureText(remote.data && remote.data.calendarReason) : "";
+    ptoMessage = calendarNote || (decision === "approve" ? "Approved. The hours come out of the balance, and the day is on Joe's calendar." : "Denied. Those hours stay in the balance.");
     if (Array.isArray(remote.data.pending)) ptoPending = remote.data.pending;
     await syncPto();
   } else ptoMessage = "The server did not save that decision.";

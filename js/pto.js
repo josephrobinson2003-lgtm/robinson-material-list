@@ -79,25 +79,39 @@ function addYear(dutyDate) {
   return dt.toISOString().slice(0, 10);
 }
 
-export function activeHours(requests, window) {
+export function activeHours(requests, window, kind = "vacation") {
+  const wanted = kind === "holiday" ? "holiday" : "vacation";
   return (requests || []).reduce((sum, row) => {
     if (!row || row.status === "cancelled" || row.status === "pending" || row.status === "denied") return sum;
+    const rowKind = row.kind === "holiday" ? "holiday" : "vacation";
+    if (rowKind !== wanted) return sum;
     if (window && (row.date < window.start || row.date >= window.end)) return sum;
     const hours = Number(row.hours);
     return sum + (Number.isFinite(hours) ? hours : 0);
   }, 0);
 }
 
+export function calendarFailureText(reason) {
+  if (reason === "calendar-id-missing") return "Approved, but it is not on Joe's calendar yet. In Apps Script, set JOB_CALENDAR_ID to josephrobinson2003@gmail.com (or the Calendar ID from that calendar's settings).";
+  if (reason === "calendar-not-shared") return "Approved, but the company account cannot edit Joe's calendar. Share josephrobinson2003@gmail.com with RobinsonElectricalLlc@gmail.com and choose Make changes to events.";
+  if (reason === "calendar-not-configured") return "Approved, but the calendar write is not set up on the server.";
+  return "";
+}
+
 export function summarizePto(requests, policy, asOf) {
   const rules = normalizePolicy(policy);
   const window = rules.configured ? ptoYearWindow(rules.renewalDate, asOf) : null;
-  const used = window ? activeHours(requests, window) : null;
+  const used = window ? activeHours(requests, window, "vacation") : null;
+  const holidayUsed = window ? activeHours(requests, window, "holiday") : null;
   const remaining = used == null ? null : Math.round((rules.allowanceHours - used) * 100) / 100;
+  const holidayRemaining = holidayUsed == null ? null : Math.round((rules.holidayHours - holidayUsed) * 100) / 100;
   return {
     configured: rules.configured,
     allowanceHours: rules.allowanceHours,
     allowanceDays: rules.configured ? rules.allowanceHours / DAY_HOURS : null,
     holidayHours: rules.holidayHours,
+    holidayUsedHours: holidayUsed,
+    holidayRemainingHours: holidayRemaining,
     dayHours: DAY_HOURS,
     renewalDate: rules.renewalDate,
     renewalDateSet: rules.renewalDateSet,
@@ -130,6 +144,7 @@ export function schedulePtoRequest(requests, input, today) {
     date,
     hours,
     status: "pending",
+    kind: input && input.kind === "holiday" ? "holiday" : "vacation",
     syncStatus: "saved-on-phone",
     calendarEventId: "",
     createdAt: (input && input.createdAt) || new Date().toISOString(),

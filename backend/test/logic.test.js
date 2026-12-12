@@ -482,6 +482,55 @@ test("denying PTO does not book the day, and rows already scheduled stay approve
   assert.equal(due.some((item) => item.requestId === "old"), false);
 });
 
+test("holiday hours stay out of vacation, and a missed calendar is reported", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 16 });
+  const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");
+  const data = { rows: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2026-04-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent() {
+      const err = new Error("calendar-not-shared");
+      err.reason = "calendar-not-shared";
+      throw err;
+    }
+  };
+  const asked = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "h1", date: "2026-04-10", hours: 8, kind: "holiday" }
+  }, deps);
+  assert.equal(asked.request.kind, "holiday");
+  assert.equal(asked.balance.usedHours, 0);
+  assert.equal(asked.balance.holidayUsedHours, 0);
+  const approved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "ada-token-12345678", body: { requestId: "h1" }
+  }, deps);
+  assert.equal(approved.request.status, "scheduled");
+  assert.equal(approved.calendarSaved, false);
+  assert.equal(approved.calendarReason, "calendar-not-shared");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(listed.balance.usedHours, 0);
+  assert.equal(listed.balance.holidayUsedHours, 8);
+  assert.equal(listed.balance.holidayRemainingHours, 8);
+  assert.equal(listed.roster.length, 1);
+  assert.equal(listed.roster[0].name, "Ada");
+  const crew = logic.addEmployeeRecord(owner.directory, "Bea", "bea-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 0 });
+  deps.employees = () => crew.directory;
+  const bea = logic.handleRequest({ method: "POST", path: "/api/pto", token: "bea-token-12345678", body: {} }, deps);
+  assert.equal(bea.roster, undefined);
+  assert.equal(bea.canApprove, false);
+  assert.equal(bea.requests.length, 0);
+  const text = logic.sundayPtoLines(crew.directory, data.rows, "2026-04-01");
+  assert.match(text, /Approved: Ada 2026-04-10 8 holiday hours/);
+  assert.match(text, /Holiday 8 used, 8 left of 16/);
+  assert.equal(text.includes("wage"), false);
+  assert.equal(text.includes("$"), false);
+  const missing = new Error("calendar-id-missing");
+  assert.equal(logic.calendarReasonFrom(missing), "calendar-id-missing");
+});
+
 test("a revoked or unknown token is rejected on every employee endpoint and PTO rows stay", () => {
   const added = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
   const revoked = logic.revokeEmployee(added.directory, added.employee.employeeId);
