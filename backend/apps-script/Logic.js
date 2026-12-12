@@ -1917,6 +1917,9 @@ function handleRequest(req, deps) {
     if (path === "/api/theme") return { status: 200, theme: theme };
     return { status: 200, ok: true, photos: !!(deps && deps.graphConfigured && deps.graphConfigured()), email: "not-sent-by-health", timezone: "America/Chicago", theme: theme };
   }
+  // A body that did not parse (cut off or too big) has no token in it. Say so instead of "unauthenticated",
+  // which a phone takes to mean its token was refused.
+  if (req.body && req.body.invalidJson === true && !req.token) return { status: 400, error: "invalid-request" };
   if (path === "/api/scope/upsert") return upsertScopeRequest(req, deps);
   var employee = findEmployee(deps.employees(), req.token);
   if (!employee) return { status: 401, error: "unauthenticated" };

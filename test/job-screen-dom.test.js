@@ -414,7 +414,8 @@ maybe("touching a job row starts loading it, and the tap shares that same call",
 
 maybe("a rejected token removes this user's saved copies", async () => {
   const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
-  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => ({ status: 401, error: "unauthenticated" }) }), seed);
+  let refusing = false;
+  const { w } = await boot(baseRoutes({ "/api/jobs": () => (refusing ? { status: 401, error: "unauthenticated" } : { status: 200, jobs: [JOB], canEdit: true }), "/api/jobs/detail": () => { refusing = true; return { status: 401, error: "unauthenticated" }; } }), seed);
   await openJob(w);
   const keys = [];
   for (let i = 0; i < w.localStorage.length; i += 1) keys.push(w.localStorage.key(i));
@@ -906,4 +907,56 @@ maybe("Retry shrinks a full-size photo that an older version saved before sendin
     globalThis.createImageBitmap = realBitmap;
     globalThis.OffscreenCanvas = realCanvas;
   }
+});
+
+
+// ---- 1.10.10: one odd "unauthenticated" answer must not sign the phone out ----
+function savedToken(w) { return w.localStorage.getItem("re_employee_token"); }
+
+maybe("one stray unauthenticated answer keeps the token when a small check is accepted", async () => {
+  let strays = 1;
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => (strays-- > 0 ? { status: 401, error: "unauthenticated" } : detailResponse()) })));
+  await openJob(w);
+  assert.equal(savedToken(w), TOKEN, "the token is still saved");
+  assert.ok(w.localStorage.getItem("re_backend_url"), "the server address is still saved");
+  assert.ok(calls.filter((c) => c === "/api/jobs").length >= 2, "a small check was made before deciding");
+});
+
+maybe("a refused token is forgotten, the server address stays, and Retry says what to do instead of failing 96 times", async () => {
+  let revoked = false;
+  const routes = baseRoutes({
+    "/api/jobs": () => (revoked ? { status: 401, error: "unauthenticated" } : { status: 200, jobs: [JOB], canEdit: true }),
+    "/api/jobs/detail": () => (revoked ? { status: 401, error: "unauthenticated" } : detailResponse())
+  });
+  const { w, calls } = await boot(Object.assign(routes, uploadRoute(() => ({ status: 401, error: "unauthenticated" }))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 3));
+  assert.equal(await waitFor(() => /of 3/.test(statusText(w))), true, statusText(w));
+  revoked = true;
+  w.document.getElementById("job_photo_upload").click();
+  assert.equal(await waitFor(() => !savedToken(w)), true, "the token was dropped after the server refused it twice");
+  await waitFor(() => !w.document.querySelector('[data-photo-status="busy"]'));
+  assert.ok(w.localStorage.getItem("re_backend_url"), "the address stays so only a new token is needed");
+  assert.ok(w.localStorage.getItem("re_last_signout"), "the sign-out is recorded for diagnosis");
+  const before = calls.length;
+  w.document.getElementById("job_photo_upload").click();
+  assert.equal(await waitFor(() => /Nothing was sent: this phone is signed out/.test(statusText(w))), true, statusText(w));
+  assert.match(statusText(w), /3 photos are safe on this phone/);
+  assert.match(statusText(w), /paste the token/);
+  assert.equal(calls.length, before, "Retry made no server calls while signed out");
+});
+
+maybe("an upload the server refuses while the token still works says so and Retry sends it", async () => {
+  let refuse = true;
+  const { w } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => (refuse ? { status: 401, error: "unauthenticated" } : UPLOAD_OK())))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+  assert.equal(await waitFor(() => /0 of 1/.test(statusText(w))), true, statusText(w));
+  assert.match(statusText(w), /token still works/);
+  assert.equal(savedToken(w), TOKEN, "the token was not removed by an upload that was refused");
+  refuse = false;
+  w.document.getElementById("job_photo_upload").click();
+  assert.equal(await waitFor(() => /1 of 1 uploaded/.test(statusText(w))), true, statusText(w));
 });

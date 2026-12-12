@@ -1700,3 +1700,13 @@ test("the live script wires the preview helpers and never returns a link", () =>
   assert.equal(/Authorization/.test(fetchBytes), false, "pre-signed links are fetched without a token");
   assert.match(graph, /fetchAll\(requests\)/);
 });
+
+
+test("a request body that did not parse is a 400, never a fake sign-out", () => {
+  const deps = { employees: () => [] };
+  const bad = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "", body: { invalidJson: true } }, deps);
+  assert.equal(bad.status, 400);
+  assert.equal(bad.error, "invalid-request");
+  const unknown = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "nobody-0000000000000000", body: {} }, deps);
+  assert.equal(unknown.status, 401);
+});
