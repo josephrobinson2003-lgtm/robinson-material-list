@@ -111,15 +111,25 @@ function liveDeps() {
   };
 }
 
+function calendarFailure_(reason) {
+  var err = new Error(reason || "calendar-not-shared");
+  err.reason = reason || "calendar-not-shared";
+  return err;
+}
+
+/** Approved PTO is written to Joe's calendar, the same id as job events.
+ * getCalendarById returns null until that calendar is shared with this account. */
 function ptoCalendar_() {
-  return CalendarApp.getDefaultCalendar();
+  return jobCalendar_();
 }
 
 function createPtoEvent_(spec) {
-  if (!spec || !spec.date || !spec.title) return "";
+  if (!spec || !spec.date || !spec.title) throw calendarFailure_("calendar-not-configured");
+  var opened = ptoCalendar_();
+  if (!opened.ok) throw calendarFailure_(opened.reason);
   var parts = String(spec.date).split("-");
   var day = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
-  var calendar = ptoCalendar_();
+  var calendar = opened.calendar;
   var event;
   if (spec.allDay) event = calendar.createAllDayEvent(spec.title, day);
   else {
@@ -138,7 +148,9 @@ function createPtoEvent_(spec) {
 
 function deletePtoEvent_(eventId) {
   if (!eventId) return;
-  var event = ptoCalendar_().getEventById(eventId);
+  var opened = ptoCalendar_();
+  if (!opened.ok) throw calendarFailure_(opened.reason);
+  var event = opened.calendar.getEventById(eventId);
   if (event) event.deleteEvent();
 }
 
@@ -435,10 +447,13 @@ function sendWeeklyReports() {
   var attachments = packets.files.map(function (file) {
     return Utilities.newBlob(file.csv, "text/csv", file.name);
   });
+  var ptoNote = "";
+  try { ptoNote = "\n\n" + sundayPtoLines(readEmployees_(), readPto_(), dutyDateInChicago(new Date())); }
+  catch (err) { ptoNote = "\n\nPTO summary did not run."; }
   MailApp.sendEmail({
     to: "RobinsonElectricalLlc@gmail.com",
     subject: packets.subject,
-    body: "Monday through Saturday hours for " + week.weekStart + " to " + week.weekEnd + ". Breaks are included. Travel minutes are on the next job. No wages are in these files. Provisional rows removed: " + removed + ".",
+    body: "Monday through Saturday hours for " + week.weekStart + " to " + week.weekEnd + ". Breaks are included. Travel minutes are on the next job. No wages are in these files. Provisional rows removed: " + removed + "." + ptoNote,
     attachments: attachments
   });
   return { sent: true, subject: packets.subject, removed: removed };

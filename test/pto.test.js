@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, schedulePtoRequest, summarizePto } from "../js/pto.js";
+import { calendarFailureText, cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, schedulePtoRequest, summarizePto } from "../js/pto.js";
 
 const jarredPolicy = { configured: true, allowanceHours: 120, holidayHours: 56, renewalDate: "2025-10-27" };
 
@@ -64,7 +64,20 @@ test("scheduling and cancelling stays on the phone until it syncs", () => {
   const created = schedulePtoRequest([], { date: "2026-04-02", hours: 8 }, "2026-03-10");
   assert.equal(created.ok, true);
   assert.equal(created.request.syncStatus, "saved-on-phone");
-  assert.equal(created.request.status, "scheduled");
+  assert.equal(created.request.status, "pending");
+  assert.equal(created.request.kind, "vacation");
+  const holiday = schedulePtoRequest([], { date: "2026-04-20", hours: 8, kind: "holiday" }, "2026-03-10");
+  assert.equal(holiday.request.kind, "holiday");
+  const pools = summarizePto([
+    { requestId: "v", date: "2026-04-10", hours: 8, status: "scheduled", kind: "vacation" },
+    { requestId: "h", date: "2026-04-11", hours: 8, status: "scheduled", kind: "holiday" },
+    { requestId: "w", date: "2026-04-12", hours: 8, status: "pending", kind: "holiday" }
+  ], jarredPolicy, "2026-04-01");
+  assert.equal(pools.usedHours, 8);
+  assert.equal(pools.holidayUsedHours, 8);
+  assert.equal(pools.holidayRemainingHours, 48);
+  assert.equal(calendarFailureText("calendar-not-shared").includes("Make changes to events"), true);
+  assert.equal(calendarFailureText("calendar-id-missing").includes("JOB_CALENDAR_ID"), true);
   const duplicate = schedulePtoRequest(created.requests, { date: "2026-04-02", hours: 4 }, "2026-03-10");
   assert.equal(duplicate.ok, false);
   const past = schedulePtoRequest(created.requests, { date: "2026-03-01", hours: 8 }, "2026-03-10");
@@ -75,8 +88,12 @@ test("scheduling and cancelling stays on the phone until it syncs", () => {
   assert.equal(cancelled.ok, true);
   assert.equal(cancelled.request.status, "cancelled");
   assert.equal(cancelled.request.syncStatus, "saved-on-phone");
-  const kept = summarizePto(cancelled.requests, { allowanceHours: 120, holidayHours: 56, renewalDate: "2026-01-15", renewalDateSet: true }, "2026-04-01");
-  assert.equal(kept.usedHours, 4);
+  const kept = summarizePto(cancelled.requests.concat([
+    { requestId: "booked", date: "2026-04-10", hours: 8, status: "scheduled" },
+    { requestId: "wait", date: "2026-04-11", hours: 8, status: "pending" },
+    { requestId: "no", date: "2026-04-12", hours: 8, status: "denied" }
+  ]), { allowanceHours: 120, holidayHours: 56, renewalDate: "2026-01-15", renewalDateSet: true }, "2026-04-01");
+  assert.equal(kept.usedHours, 8);
   const tooLate = cancelPtoRequest(partial.requests, partial.request.requestId, "2026-04-04");
   assert.equal(tooLate.reason, "past-date");
   const cleared = forgetEmployeeSession({ entries: [{ id: 1 }], confirmations: [{}], queue: [{}], audit: [{}], ptoRequests: [{}], ptoPolicy: jarredPolicy });

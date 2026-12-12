@@ -274,6 +274,8 @@ test("pto balance counts scheduled hours and keeps holiday hours separate", () =
   const rows = [
     { employeeId: "emp_j", date: "2026-04-02", hours: 8, status: "scheduled" },
     { employeeId: "emp_j", date: "2026-05-04", hours: 4, status: "scheduled" },
+    { employeeId: "emp_j", date: "2026-04-03", hours: 8, status: "pending" },
+    { employeeId: "emp_j", date: "2026-04-04", hours: 8, status: "denied" },
     { employeeId: "emp_j", date: "2026-06-01", hours: 8, status: "cancelled" },
     { employeeId: "emp_j", date: "2025-12-01", hours: 8, status: "scheduled" },
     { employeeId: "emp_other", date: "2026-04-02", hours: 8, status: "scheduled" }
@@ -330,26 +332,56 @@ test("scheduling and cancelling PTO stays on one employee and writes no wages", 
     body: { requestId: "pto_1", date: "2026-04-02", hours: 8 }
   }, deps);
   assert.equal(scheduled.acknowledged, true);
-  assert.equal(data.events[0].title, "Jarred's time scheduled off");
-  assert.equal(data.events[0].allDay, true);
-  assert.equal(JSON.stringify(data.events[0]).includes("wage"), false);
-  assert.equal(JSON.stringify(data.events[0]).includes("$"), false);
+  assert.equal(scheduled.request.status, "pending");
+  assert.equal(scheduled.calendarSaved, false);
+  assert.equal(scheduled.balance.usedHours, 0);
+  assert.equal(data.events.length, 0);
   assert.equal(data.mail.length, 0);
   const soon = logic.handleRequest({
     method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
     body: { requestId: "pto_2", date: "2026-03-12", hours: 4 }
   }, deps);
   assert.equal(soon.acknowledged, true);
+  assert.equal(soon.request.status, "pending");
+  assert.equal(data.events.length, 0);
+  assert.equal(data.mail.length, 0);
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "joe-token-123456789", body: {} }, deps);
+  assert.equal(listed.requests.length, 0);
+  assert.equal(listed.canApprove, false);
+  assert.equal(listed.pending, undefined);
+  const crewDecision = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "jarred-token-123456", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(crewDecision.status, 403);
+  assert.equal(crewDecision.error, "owner-only");
+  assert.equal(data.events.length, 0);
+  both.directory.find((row) => row.name === "Joe").role = "owner";
+  const jarred = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(jarred.requests.length, 2);
+  assert.equal(jarred.balance.usedHours, 0);
+  assert.equal(jarred.canApprove, false);
+  const approvedFar = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_1" }
+  }, deps);
+  assert.equal(approvedFar.acknowledged, true);
+  assert.equal(approvedFar.request.status, "scheduled");
+  assert.equal(approvedFar.calendarSaved, true);
+  assert.equal(data.events[0].title, "Jarred's time scheduled off");
+  assert.equal(data.events[0].allDay, true);
+  assert.equal(JSON.stringify(data.events[0]).includes("wage"), false);
+  assert.equal(JSON.stringify(data.events[0]).includes("$"), false);
+  assert.equal(data.mail.length, 0);
+  const approvedSoon = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_2" }
+  }, deps);
+  assert.equal(approvedSoon.request.status, "scheduled");
   assert.equal(data.events[1].allDay, false);
   assert.equal(data.mail.length, 1);
   assert.equal(data.mail[0].to, "RobinsonElectricalLlc@gmail.com");
   assert.equal(data.mail[0].subject, "Jarred's time scheduled off");
   assert.equal(JSON.stringify(data.mail[0]).includes("wage"), false);
-  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "joe-token-123456789", body: {} }, deps);
-  assert.equal(listed.requests.length, 0);
-  const jarred = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
-  assert.equal(jarred.requests.length, 2);
-  assert.equal(jarred.balance.usedHours, 12);
+  const booked = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(booked.balance.usedHours, 12);
   const blocked = logic.handleRequest({
     method: "POST", path: "/api/pto/cancel", token: "joe-token-123456789", body: { requestId: "pto_1" }
   }, deps);
@@ -360,6 +392,7 @@ test("scheduling and cancelling PTO stays on one employee and writes no wages", 
   assert.equal(joeList.balance.allowanceHours, 40);
   assert.equal(joeList.balance.renewalDate, "2024-06-01");
   assert.equal(joeList.balance.usedHours, 0);
+  assert.equal(joeList.canApprove, true);
   const mismatch = logic.handleRequest({
     method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
     body: { requestId: "pto_x", date: "2026-05-01", hours: 8, employeeId: "someone-else" }
@@ -380,7 +413,122 @@ test("scheduling and cancelling PTO stays on one employee and writes no wages", 
     body: { requestId: "pto_joe", date: "2026-04-03", hours: 8 }
   }, deps);
   assert.equal(joeDay.acknowledged, true);
+  assert.equal(joeDay.request.status, "pending");
+  const joeApproved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_joe" }
+  }, deps);
+  assert.equal(joeApproved.request.status, "scheduled");
   assert.equal(data.events[data.events.length - 1].title, "Joe's time scheduled off");
+});
+
+test("denying PTO does not book the day, and rows already scheduled stay approved", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 120, holidayHours: 56 });
+  const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");
+  const data = { rows: [
+    { requestId: "old", employeeId: owner.employeeId, employeeName: "Ada", date: "2026-05-01", hours: 8, status: "scheduled", calendarEventId: "evt-old", notifiedAt: "2026-04-01T00:00:00Z" }
+  ], events: [], mail: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2026-04-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent: (spec) => { data.events.push(spec); return "evt-new"; },
+    notifyOwner: (notice) => { data.mail.push(notice); },
+    jobsCrewEdit: () => true
+  };
+  const asked = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "new", date: "2026-04-08", hours: 8 }
+  }, deps);
+  assert.equal(asked.request.status, "pending");
+  assert.equal(data.events.length, 0);
+  const crew = logic.addEmployeeRecord(owner.directory, "Bea", "bea-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 0 });
+  deps.employees = () => crew.directory;
+  const crewDeny = logic.handleRequest({
+    method: "POST", path: "/api/pto/deny", token: "bea-token-12345678", body: { requestId: "new" }
+  }, deps);
+  assert.equal(crewDeny.status, 403);
+  assert.equal(crewDeny.error, "owner-only");
+  deps.employees = () => owner.directory;
+  const queue = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(queue.canApprove, true);
+  assert.equal(queue.pending.length, 1);
+  assert.equal(queue.pending[0].employeeName, "Ada");
+  assert.equal(queue.balance.usedHours, 8);
+  const again = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "ada-token-12345678", body: { requestId: "old" }
+  }, deps);
+  assert.equal(again.status, 400);
+  assert.equal(again.error, "not-pending");
+  assert.equal(data.events.length, 0);
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/pto/deny", token: "ada-token-12345678", body: { requestId: "new" }
+  }, deps);
+  assert.equal(denied.request.status, "denied");
+  assert.equal(denied.calendarSaved, false);
+  assert.equal(denied.pending.length, 0);
+  assert.equal(data.events.length, 0);
+  const after = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(after.balance.usedHours, 8);
+  assert.equal(after.balance.holidayHours, 56);
+  assert.equal(after.balance.allowanceHours, 120);
+  const retry = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "retry", date: "2026-04-08", hours: 4 }
+  }, deps);
+  assert.equal(retry.acknowledged, true);
+  const due = logic.ptoRemindersDue(data.rows, "2026-04-01");
+  assert.equal(due.some((item) => item.requestId === "retry"), false);
+  assert.equal(due.some((item) => item.requestId === "old"), false);
+});
+
+test("holiday hours stay out of vacation, and a missed calendar is reported", () => {
+  const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 16 });
+  const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");
+  const data = { rows: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2026-04-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent() {
+      const err = new Error("calendar-not-shared");
+      err.reason = "calendar-not-shared";
+      throw err;
+    }
+  };
+  const asked = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "ada-token-12345678",
+    body: { requestId: "h1", date: "2026-04-10", hours: 8, kind: "holiday" }
+  }, deps);
+  assert.equal(asked.request.kind, "holiday");
+  assert.equal(asked.balance.usedHours, 0);
+  assert.equal(asked.balance.holidayUsedHours, 0);
+  const approved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "ada-token-12345678", body: { requestId: "h1" }
+  }, deps);
+  assert.equal(approved.request.status, "scheduled");
+  assert.equal(approved.calendarSaved, false);
+  assert.equal(approved.calendarReason, "calendar-not-shared");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(listed.balance.usedHours, 0);
+  assert.equal(listed.balance.holidayUsedHours, 8);
+  assert.equal(listed.balance.holidayRemainingHours, 8);
+  assert.equal(listed.roster.length, 1);
+  assert.equal(listed.roster[0].name, "Ada");
+  const crew = logic.addEmployeeRecord(owner.directory, "Bea", "bea-token-12345678", { startDate: "2026-01-15", allowanceHours: 40, holidayHours: 0 });
+  deps.employees = () => crew.directory;
+  const bea = logic.handleRequest({ method: "POST", path: "/api/pto", token: "bea-token-12345678", body: {} }, deps);
+  assert.equal(bea.roster, undefined);
+  assert.equal(bea.canApprove, false);
+  assert.equal(bea.requests.length, 0);
+  const text = logic.sundayPtoLines(crew.directory, data.rows, "2026-04-01");
+  assert.match(text, /Approved: Ada 2026-04-10 8 holiday hours/);
+  assert.match(text, /Holiday 8 used, 8 left of 16/);
+  assert.equal(text.includes("wage"), false);
+  assert.equal(text.includes("$"), false);
+  const missing = new Error("calendar-id-missing");
+  assert.equal(logic.calendarReasonFrom(missing), "calendar-id-missing");
 });
 
 test("a revoked or unknown token is rejected on every employee endpoint and PTO rows stay", () => {
@@ -397,7 +545,7 @@ test("a revoked or unknown token is rejected on every employee endpoint and PTO 
     graphConfigured: () => true,
     graphList: () => []
   };
-  for (const path of ["/api/timecards", "/api/timecards/confirm", "/api/materials", "/api/job-photos/contractors", "/api/pto", "/api/pto/schedule", "/api/pto/cancel", "/api/scope", "/api/jobs", "/api/jobs/upsert", "/api/jobs/archive", "/api/jobs/proposals", "/api/jobs/schedule"]) {
+  for (const path of ["/api/timecards", "/api/timecards/confirm", "/api/materials", "/api/job-photos/contractors", "/api/pto", "/api/pto/schedule", "/api/pto/cancel", "/api/pto/approve", "/api/pto/deny", "/api/scope", "/api/jobs", "/api/jobs/upsert", "/api/jobs/archive", "/api/jobs/proposals", "/api/jobs/schedule"]) {
     const denied = logic.handleRequest({ method: "POST", path, token: "jarred-token-123456", body: { requestId: "keep" } }, deps);
     assert.equal(denied.status, 401, path);
     assert.equal(denied.error, "unauthenticated", path);

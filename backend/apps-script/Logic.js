@@ -26,7 +26,7 @@ var JOB_BLOCK_END = "--- end Robinson Electrical ---";
 
 var PTO_HEADERS = [
   "requestId", "employeeId", "employeeName", "date", "hours", "status",
-  "calendarEventId", "createdAt", "cancelledAt", "notifiedAt"
+  "calendarEventId", "createdAt", "cancelledAt", "notifiedAt", "kind"
 ];
 var PTO_OWNER_EMAIL = "RobinsonElectricalLlc@gmail.com";
 var PTO_DAY_HOURS = 8;
@@ -144,6 +144,12 @@ function canEditJobs(employee, crewEdit) {
   var role = String(employee.role || "").toLowerCase();
   if (role === "owner" || role === "admin") return true;
   return crewEdit === true;
+}
+
+function canApprovePto(employee) {
+  if (!employee || employee.revoked) return false;
+  var role = String(employee.role || "").toLowerCase();
+  return role === "owner" || role === "admin";
 }
 
 function revokeEmployee(directory, who) {
@@ -622,23 +628,29 @@ function ptoTitle(employeeName) {
   return name + "'s time scheduled off";
 }
 
-function ptoEventSpec(employee, date, hours) {
+function ptoKind(row) {
+  return row && (row.kind === "holiday" || row.hoursKind === "holiday") ? "holiday" : "vacation";
+}
+
+function ptoEventSpec(employee, date, hours, kind) {
   var amount = Number(hours);
+  var label = kind === "holiday" ? "holiday hours" : "hours";
   return {
     title: ptoTitle(employee && employee.name),
     date: date,
     hours: amount,
     allDay: amount >= PTO_DAY_HOURS,
-    description: amount + " hours scheduled off."
+    description: amount + " " + label + " scheduled off."
   };
 }
 
-function ptoNotice(employee, date, hours) {
+function ptoNotice(employee, date, hours, kind) {
   var name = (employee && employee.name) || "Employee";
+  var label = kind === "holiday" ? "holiday hours" : "hours";
   return {
     to: PTO_OWNER_EMAIL,
     subject: ptoTitle(name),
-    body: name + " has time scheduled off on " + date + " (" + hours + " hours). This note stays with Robinson Electrical. Nothing is sent to a customer."
+    body: name + " has time scheduled off on " + date + " (" + hours + " " + label + "). This note stays with Robinson Electrical. Nothing is sent to a customer."
   };
 }
 
@@ -649,20 +661,27 @@ function ptoBalance(rows, employeeId, policy, asOf) {
     return {
       configured: false, allowanceHours: null, holidayHours: null, dayHours: PTO_DAY_HOURS,
       renewalDate: "", renewalDateSet: false, yearStart: "", yearEnd: "",
-      usedHours: null, remainingHours: null, remainingDays: null
+      usedHours: null, remainingHours: null, remainingDays: null,
+      holidayUsedHours: null, holidayRemainingHours: null
     };
   }
   var used = null;
+  var holidayUsed = null;
   if (window) {
     used = 0;
+    holidayUsed = 0;
     (rows || []).forEach(function (row) {
-      if (!row || row.employeeId !== employeeId || row.status === "cancelled") return;
+      if (!row || row.employeeId !== employeeId || !ptoUsesBalance(row.status)) return;
       if (row.date < window.start || row.date >= window.end) return;
-      used += Number(row.hours) || 0;
+      var hours = Number(row.hours) || 0;
+      if (ptoKind(row) === "holiday") holidayUsed += hours;
+      else used += hours;
     });
     used = Math.round(used * 100) / 100;
+    holidayUsed = Math.round(holidayUsed * 100) / 100;
   }
   var remaining = used == null ? null : Math.round((rules.allowanceHours - used) * 100) / 100;
+  var holidayRemaining = holidayUsed == null ? null : Math.round((rules.holidayHours - holidayUsed) * 100) / 100;
   return {
     configured: true,
     allowanceHours: rules.allowanceHours,
@@ -675,8 +694,19 @@ function ptoBalance(rows, employeeId, policy, asOf) {
     yearEnd: window ? window.end : "",
     usedHours: used,
     remainingHours: remaining,
-    remainingDays: remaining == null ? null : Math.round((remaining / PTO_DAY_HOURS) * 100) / 100
+    remainingDays: remaining == null ? null : Math.round((remaining / PTO_DAY_HOURS) * 100) / 100,
+    holidayUsedHours: holidayUsed,
+    holidayRemainingHours: holidayRemaining
   };
+}
+
+function ptoUsesBalance(status) {
+  return status !== "cancelled" && status !== "pending" && status !== "denied";
+}
+
+function publicPtoStatus(status) {
+  if (status === "pending" || status === "denied" || status === "cancelled" || status === "scheduled") return status;
+  return "scheduled";
 }
 
 function publicPtoRow(row) {
@@ -684,11 +714,34 @@ function publicPtoRow(row) {
     requestId: row.requestId,
     date: String(row.date || ""),
     hours: Number(row.hours) || 0,
-    status: row.status === "cancelled" ? "cancelled" : "scheduled",
+    status: publicPtoStatus(row.status),
+    kind: ptoKind(row),
     calendarEventId: row.calendarEventId || "",
     createdAt: row.createdAt || "",
     cancelledAt: row.cancelledAt || ""
   };
+}
+
+function publicPtoPending(row) {
+  return {
+    requestId: row.requestId,
+    employeeName: String(row.employeeName || ""),
+    date: String(row.date || ""),
+    hours: Number(row.hours) || 0,
+    kind: ptoKind(row),
+    status: "pending"
+  };
+}
+
+function ptoLeadDays(today, date) {
+  var daysUntil = 0;
+  var cursor = today;
+  while (cursor < date) {
+    daysUntil += 1;
+    cursor = ptoAddDays(cursor, 1);
+    if (daysUntil > 400) break;
+  }
+  return daysUntil;
 }
 
 function buildPtoSchedule(rows, employee, body, today) {
@@ -702,7 +755,7 @@ function buildPtoSchedule(rows, employee, body, today) {
   if (!requestId) return { ok: false, reason: "request-required" };
   var mine = (rows || []).filter(function (row) { return row && row.employeeId === employee.employeeId; });
   for (var i = 0; i < mine.length; i++) {
-    if (mine[i].status !== "cancelled" && String(mine[i].date) === date && mine[i].requestId !== requestId) {
+    if (mine[i].status !== "cancelled" && mine[i].status !== "denied" && String(mine[i].date) === date && mine[i].requestId !== requestId) {
       return { ok: false, reason: "already-scheduled" };
     }
   }
@@ -712,28 +765,15 @@ function buildPtoSchedule(rows, employee, body, today) {
     employeeName: employee.name,
     date: date,
     hours: hours,
-    status: "scheduled",
+    status: "pending",
+    kind: (body && body.kind) === "holiday" ? "holiday" : "vacation",
     calendarEventId: "",
     createdAt: new Date().toISOString(),
     cancelledAt: "",
     notifiedAt: ""
   };
   var next = (rows || []).filter(function (item) { return !item || item.requestId !== requestId; }).concat([row]);
-  var daysUntil = 0;
-  var cursor = today;
-  while (cursor < date) {
-    daysUntil += 1;
-    cursor = ptoAddDays(cursor, 1);
-    if (daysUntil > 400) break;
-  }
-  return {
-    ok: true,
-    rows: next,
-    row: row,
-    event: ptoEventSpec(employee, date, hours),
-    notifyNow: daysUntil < 14,
-    notice: ptoNotice(employee, date, hours)
-  };
+  return { ok: true, rows: next, row: row };
 }
 
 function buildPtoCancel(rows, employee, requestId, today) {
@@ -758,15 +798,16 @@ function buildPtoCancel(rows, employee, requestId, today) {
   });
   if (!found || original.status === "cancelled") return { ok: false, status: 404, reason: "not-found" };
   if (found.employeeId !== employee.employeeId) return { ok: false, status: 403, reason: "employee-isolation" };
+  if (original.status === "denied") return { ok: false, status: 400, reason: "denied" };
   if (found.date < today) return { ok: false, reason: "past-date" };
-  return { ok: true, rows: next, row: found, deleteEventId: found.calendarEventId || "" };
+  return { ok: true, rows: next, row: found, deleteEventId: original.status === "scheduled" ? (found.calendarEventId || "") : "" };
 }
 
 function ptoRemindersDue(rows, today) {
   var target = ptoAddDays(today, 14);
   var due = [];
   (rows || []).forEach(function (row) {
-    if (!row || row.status === "cancelled" || row.notifiedAt) return;
+    if (!row || row.status !== "scheduled" || row.notifiedAt) return;
     var date = String(row.date || "");
     if (date < today) return;
     if (date === target || date < target) {
@@ -774,11 +815,38 @@ function ptoRemindersDue(rows, today) {
         requestId: row.requestId,
         to: PTO_OWNER_EMAIL,
         subject: ptoTitle(row.employeeName),
-        body: (row.employeeName || "Employee") + " has time scheduled off on " + date + " (" + row.hours + " hours). This note stays with Robinson Electrical. Nothing is sent to a customer."
+        body: (row.employeeName || "Employee") + " has time scheduled off on " + date + " (" + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "hours") + "). This note stays with Robinson Electrical. Nothing is sent to a customer."
       });
     }
   });
   return due;
+}
+
+function buildPtoDecision(rows, requestId, decision, today) {
+  if (decision !== "approve" && decision !== "deny") return { ok: false, reason: "decision" };
+  var found = null;
+  var original = null;
+  var next = (rows || []).map(function (row) {
+    if (!row || row.requestId !== requestId) return row;
+    original = row;
+    found = {};
+    Object.keys(row).forEach(function (key) { found[key] = row[key]; });
+    found.status = decision === "approve" ? "scheduled" : "denied";
+    return found;
+  });
+  if (!found) return { ok: false, status: 404, reason: "not-found" };
+  if (original.status !== "pending") return { ok: false, status: 400, reason: "not-pending" };
+  if (decision === "deny") return { ok: true, rows: next, row: found };
+  var employee = { name: found.employeeName };
+  var lead = ptoLeadDays(today, String(found.date || ""));
+  return {
+    ok: true,
+    rows: next,
+    row: found,
+    event: ptoEventSpec(employee, found.date, found.hours, ptoKind(found)),
+    notifyNow: lead < 14,
+    notice: ptoNotice(employee, found.date, found.hours, ptoKind(found))
+  };
 }
 
 function markPtoNotified(rows, requestIds, at) {
@@ -1134,6 +1202,63 @@ function handleRequest(req, deps) {
   return { status: 404, error: "not-found" };
 }
 
+function calendarReasonFrom(err) {
+  var text = String((err && (err.reason || err.message)) || "");
+  if (text === "calendar-id-missing" || text === "calendar-not-shared" || text === "calendar-not-configured") return text;
+  return "calendar-not-shared";
+}
+
+function ptoRoster(directory, rows, today) {
+  return (directory || []).filter(function (person) { return person && !person.revoked; }).map(function (person) {
+    var policy = employeePtoPolicy(person);
+    var balance = ptoBalance(rows, person.employeeId, policy, today);
+    var days = (rows || []).filter(function (row) {
+      return row && row.employeeId === person.employeeId && row.status !== "cancelled";
+    }).map(function (row) {
+      return { date: String(row.date || ""), hours: Number(row.hours) || 0, status: publicPtoStatus(row.status), kind: ptoKind(row) };
+    });
+    return {
+      employeeId: person.employeeId,
+      name: person.name,
+      configured: !!balance.configured,
+      allowanceHours: balance.allowanceHours,
+      usedHours: balance.usedHours,
+      remainingHours: balance.remainingHours,
+      holidayHours: balance.holidayHours,
+      holidayUsedHours: balance.holidayUsedHours,
+      holidayRemainingHours: balance.holidayRemainingHours,
+      days: days
+    };
+  });
+}
+
+function sundayPtoLines(directory, rows, asOf) {
+  var lines = ["PTO"];
+  var pending = (rows || []).filter(function (row) { return row && row.status === "pending"; });
+  if (!pending.length) lines.push("No requests are waiting for approval.");
+  else pending.forEach(function (row) {
+    lines.push("Pending: " + (row.employeeName || "Employee") + " " + row.date + " " + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "vacation hours") + ".");
+  });
+  var end = addCalendarDays(asOf, 14);
+  var upcoming = (rows || []).filter(function (row) {
+    return row && row.status === "scheduled" && String(row.date || "") >= asOf && String(row.date || "") < end;
+  });
+  if (!upcoming.length) lines.push("No approved days in the next 14 days.");
+  else upcoming.forEach(function (row) {
+    lines.push("Approved: " + (row.employeeName || "Employee") + " " + row.date + " " + row.hours + " " + (ptoKind(row) === "holiday" ? "holiday hours" : "vacation hours") + ".");
+  });
+  (directory || []).forEach(function (person) {
+    if (!person || person.revoked) return;
+    var balance = ptoBalance(rows, person.employeeId, employeePtoPolicy(person), asOf);
+    if (!balance.configured) {
+      lines.push((person.name || "Employee") + ": PTO is not set up.");
+      return;
+    }
+    lines.push((person.name || "Employee") + ": vacation " + balance.usedHours + " used, " + balance.remainingHours + " left of " + balance.allowanceHours + ". Holiday " + balance.holidayUsedHours + " used, " + balance.holidayRemainingHours + " left of " + balance.holidayHours + ".");
+  });
+  return lines.join("\n");
+}
+
 function handlePtoRoute(req, deps, employee, path) {
   var today = deps.today ? deps.today() : dutyDateInChicago(new Date());
   var policy = employeePtoPolicy(employee);
@@ -1141,38 +1266,66 @@ function handlePtoRoute(req, deps, employee, path) {
   if (!policy.configured && path === "/api/pto/schedule") return { status: 400, error: "pto-not-set" };
   if ((req.method === "GET" || req.method === "POST") && path === "/api/pto") {
     var mine = rowsForEmployee(rows, employee.employeeId).map(publicPtoRow);
-    return { status: 200, ok: true, policy: policy, requests: mine, balance: ptoBalance(rows, employee.employeeId, policy, today) };
+    var listed = { status: 200, ok: true, policy: policy, requests: mine, balance: ptoBalance(rows, employee.employeeId, policy, today), canApprove: canApprovePto(employee) };
+    if (listed.canApprove) {
+      listed.pending = rows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
+      listed.roster = ptoRoster(deps.employees ? deps.employees() : [], rows, today);
+    }
+    return listed;
+  }
+  if (req.method === "POST" && (path === "/api/pto/approve" || path === "/api/pto/deny")) {
+    if (!canApprovePto(employee)) return { status: 403, error: "owner-only" };
+    var decision = path === "/api/pto/approve" ? "approve" : "deny";
+    var decided = buildPtoDecision(rows, req.body && req.body.requestId, decision, today);
+    if (!decided.ok) return { status: decided.status || 400, error: decided.reason };
+    var calendarReason = "";
+    if (decision === "approve") {
+      var bookedId = "";
+      if (!deps.createPtoEvent) calendarReason = "calendar-not-configured";
+      else {
+        try { bookedId = deps.createPtoEvent(decided.event) || ""; }
+        catch (err) {
+          bookedId = "";
+          calendarReason = calendarReasonFrom(err);
+        }
+        if (!bookedId && !calendarReason) calendarReason = "calendar-not-shared";
+      }
+      decided.row.calendarEventId = bookedId;
+      if (decided.notifyNow && deps.notifyOwner) {
+        try {
+          deps.notifyOwner(decided.notice);
+          decided.row.notifiedAt = new Date().toISOString();
+        } catch (err) { decided.row.notifiedAt = ""; }
+      }
+    }
+    var decidedRows = decided.rows.map(function (row) { return row.requestId === decided.row.requestId ? decided.row : row; });
+    deps.savePto(decidedRows);
+    var waiting = decidedRows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
+    var approved = { status: 202, acknowledged: true, request: publicPtoRow(decided.row), pending: waiting, calendarSaved: !!(decided.row.calendarEventId) };
+    if (calendarReason) approved.calendarReason = calendarReason;
+    return approved;
   }
   if (req.method === "POST" && path === "/api/pto/schedule") {
     var built = buildPtoSchedule(rows, employee, req.body, today);
     if (!built.ok) return { status: 400, error: built.reason };
-    var eventId = "";
-    if (deps.createPtoEvent) {
-      try { eventId = deps.createPtoEvent(built.event) || ""; }
-      catch (err) { eventId = ""; }
-    }
-    built.row.calendarEventId = eventId;
-    if (built.notifyNow && deps.notifyOwner) {
-      try {
-        deps.notifyOwner(built.notice);
-        built.row.notifiedAt = new Date().toISOString();
-      } catch (err) { built.row.notifiedAt = ""; }
-    }
     var saved = built.rows.map(function (row) { return row.requestId === built.row.requestId ? built.row : row; });
     deps.savePto(saved);
-    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: ptoBalance(saved, employee.employeeId, policy, today), calendarSaved: !!eventId };
+    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: ptoBalance(saved, employee.employeeId, policy, today), calendarSaved: false };
   }
   if (req.method === "POST" && path === "/api/pto/cancel") {
     var cancelled = buildPtoCancel(rows, employee, req.body && req.body.requestId, today);
     if (!cancelled.ok) return { status: cancelled.status || 400, error: cancelled.reason };
+    var cancelReason = "";
     if (cancelled.deleteEventId && deps.deletePtoEvent) {
       try { deps.deletePtoEvent(cancelled.deleteEventId); }
-      catch (err) { /* the row is still cancelled */ }
+      catch (err) { cancelReason = calendarReasonFrom(err); }
     }
     cancelled.row.calendarEventId = "";
     var after = cancelled.rows.map(function (row) { return row.requestId === cancelled.row.requestId ? cancelled.row : row; });
     deps.savePto(after);
-    return { status: 202, acknowledged: true, request: publicPtoRow(cancelled.row), policy: policy, balance: ptoBalance(after, employee.employeeId, policy, today) };
+    var cancelResult = { status: 202, acknowledged: true, request: publicPtoRow(cancelled.row), policy: policy, balance: ptoBalance(after, employee.employeeId, policy, today), calendarSaved: !cancelReason };
+    if (cancelReason) cancelResult.calendarReason = cancelReason;
+    return cancelResult;
   }
   return { status: 404, error: "not-found" };
 }
