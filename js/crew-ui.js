@@ -14,6 +14,7 @@ import { markPrivacyNoticeRead, privacyNoticeSeen, privacyParagraphs } from "./p
 import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
 import { flushQueue } from "./sync-queue.js";
+import { loadingHtml, safeSection } from "./loading.js";
 import { openJobFile } from "./file-viewer.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
@@ -44,6 +45,12 @@ let fileOpenBusy = "";
 /** Where to return when the full-screen job view closes: open contractor groups, scroll, and the job that was open. */
 let jobReturn = { groups: [], scrollY: 0, jobId: "" };
 let jobHistoryPushed = false;
+/** Startup: nothing is drawn until the phone's copy and the server's jobs are read, so show the loading ring first. */
+let appStarting = true;
+let jobsLoading = true;
+let ptoInitialLoading = false;
+let tcInitialLoading = true;
+let materialsInitialLoading = true;
 let scheduleView = { matched: [], flagged: [], reason: "" };
 let scheduleLoaded = false;
 let ptoMessage = "";
@@ -90,8 +97,13 @@ export async function startCrewApp() {
   }
   jobs = loadJobBook();
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
+  try { draw(); restoreTab(); } catch { /* the loading ring in the page stays until the first good draw */ }
   await refreshServerHealth();
   await refreshSharedJobs();
+  appStarting = false;
+  jobsLoading = false;
+  tcInitialLoading = false;
+  materialsInitialLoading = false;
   const flushed = await flushQueue(state, unconfiguredBackend());
   state = flushed.state;
   try {
@@ -133,6 +145,11 @@ export async function startCrewApp() {
 }
 
 function fillJobList() {
+  const matLoading = $("materials_loading");
+  if (matLoading) {
+    const waiting = materialsInitialLoading && jobsForMaterials(jobs, serverJobIds).length === 0;
+    matLoading.innerHTML = waiting ? loadingHtml({ inline: true, size: 28, label: "Loading jobs…" }) : "";
+  }
   const list = $("shared_jobs");
   const visible = (jobs.jobs || []).filter((job) => job.status !== "archived");
   if (list) list.innerHTML = visible.map((job) => '<option value="' + esc(job.jobLabel) + '"></option>').join("");
@@ -441,6 +458,9 @@ function ptoScreen() {
   if (signedOutMessage) {
     return `<section class="card"><h2>PTO for this year</h2><p class="warn">${esc(signedOutMessage)}</p></section>`;
   }
+  if (!summary.configured && ptoInitialLoading) {
+    return `<section class="card"><h2>PTO for this year</h2>${loadingHtml({ label: "Loading…" })}</section>`;
+  }
   if (!summary.configured) {
     return `<section class="card"><h2>PTO for this year</h2><p class="warn">PTO not set up yet, ask Joe</p></section>`;
   }
@@ -695,6 +715,7 @@ function draw() {
     : "Sunday email is not connected.";
   root.innerHTML = `
     <section id="timecards_panel" class="crew" hidden>
+      ${tcInitialLoading ? loadingHtml({ label: "Loading…", compact: true }) : ""}
       ${privacyOpen ? `<section class="card" id="privacy_card"><h2>Privacy</h2><div class="fields"><div class="full noticebody">${privacyParagraphs(connected).map((p) => "<p>" + esc(p) + "</p>").join("")}
         <button type="button" class="btn secondary" id="privacy_ok">Notice read</button></div></div></section>` : ""}
       ${clockScreen(review, week, syncLine)}
@@ -725,6 +746,7 @@ function draw() {
       ${serverCard()}
     </section>
     <section id="photos_panel" class="crew" hidden>
+      ${appStarting ? loadingHtml({ label: "Loading…", compact: true }) : ""}
       <p class="pilot">${photosConnected ? "Job photos upload into that job's Photos folder." : "Job photos are not connected."} Employees do not sign in to Microsoft.</p>
       <div class="statusline"><b>${photosConnected ? "Connected" : "Not connected"}</b><span>${photosConnected ? "Tap Upload to send the photos saved on this phone. Copies stay on the phone." : "Joe connects the private photo server once. Browsing and upload stay off until then. Pictures you pick stay on this phone."}</span></div>
       <section class="card"><h2>Look up a past job</h2>
@@ -873,7 +895,8 @@ function draw() {
   $("tc_csv").addEventListener("click", () => download("timecard.csv", toCsv(buildEmployeeExport(state)), "text/csv"));
   $("tc_pdf").addEventListener("click", () => downloadPdf());
   $("ph_files").addEventListener("change", (event) => addFiles(event.target.files));
-  $("scope_find").addEventListener("click", () => findScopeFromHere());
+  // The job screen does not draw the jobs list, so #scope_find is not there while a job is open.
+  if ($("scope_find")) $("scope_find").addEventListener("click", () => findScopeFromHere());
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
     pickScopeJob(button.getAttribute("data-scope-job") || "");
   }));
@@ -1173,9 +1196,15 @@ function jobScreenHtml() {
   return '<div class="jobscreen-bar"><button type="button" class="btn secondary" id="job_back" data-job-back="1">← Back to jobs</button></div>' + jobDetailHtml();
 }
 
+/** Loading ring while the shared job list is being read, unless this phone already has jobs saved. */
+function jobsStillLoading() {
+  return jobsLoading && !((jobs && jobs.jobs) || []).some((job) => job && job.status !== "archived");
+}
+
 function jobButtons() {
   const shared = (jobs.jobs || []).filter((job) => job.source === "server" || serverJobIds.indexOf(job.jobId) !== -1);
   const groups = groupJobsByContractor(shared.length ? shared : (jobs.jobs || []));
+  if (!groups.length && jobsStillLoading()) return loadingHtml({ label: "Loading jobs…" });
   if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
   return groups.map((group) => {
     const remembered = jobReturn.groups.indexOf(group.folder) !== -1;
@@ -1208,7 +1237,7 @@ function fileButtonHtml(file) {
   if (!file || !file.id) return "<p>" + esc((file && file.name) || "") + "</p>";
   const busy = fileOpenBusy === file.id;
   const note = fileOpenNote.id === file.id && fileOpenNote.text ? '<p class="warn" data-file-note="' + esc(file.id) + '">' + esc(fileOpenNote.text) + "</p>" : "";
-  return '<div class="actions"><button type="button" class="btn secondary" data-open-file="' + esc(file.id) + '" data-open-name="' + esc(file.name) + '"' + (busy ? " disabled" : "") + ">" + (busy ? "Opening… " : "Open ") + esc(file.name) + "</button></div>" + note;
+  return '<div class="actions"><button type="button" class="btn secondary" data-open-file="' + esc(file.id) + '" data-open-name="' + esc(file.name) + '"' + (busy ? " disabled" : "") + ">" + (busy ? loadingHtml({ inline: true, size: 24, label: "" }) + "Opening… " : "Open ") + esc(file.name) + "</button></div>" + note;
 }
 
 async function openFileFromServer(button) {
@@ -1218,7 +1247,7 @@ async function openFileFromServer(button) {
   fileOpenBusy = id;
   fileOpenNote = { id, text: "" };
   button.disabled = true;
-  button.textContent = "Opening… " + name;
+  button.innerHTML = loadingHtml({ inline: true, size: 24, label: "" }) + "Opening… " + esc(name);
   const oldNote = document.querySelector('[data-file-note="' + id.replace(/"/g, "") + '"]');
   if (oldNote) oldNote.remove();
   let result;
@@ -1280,29 +1309,30 @@ function jobDetailHtml() {
       ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? formatChicagoLabel(row.start) : "") + "</p>").join("")
       : "<p>Nothing on the calendar matches this job.</p>");
   if (jobDetail && jobDetail.loading) {
-    const skel = (title) => "<h3>" + title + '</h3><div class="skel"></div><div class="skel short"></div>';
+    const skel = () => "";
     return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
     ${fileButton}
-    <p class="hint"><b>Opening this job…</b> Loading its scope, lists, proposals, photos and calendar from the server.</p>
-    ${skel("Proposals")}${skel("Pre photos")}${skel("Rough-In photos")}${skel("Materials list")}${skel("T&amp;M files")}
+    ${loadingHtml({ label: "Loading…" })}
+    ${skel()}
   </section>`;
   }
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
     ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
+    ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
     ${fileButton}
-    ${scopeView && scopeView.jobId === openJobId ? scopeHtml() : ""}
+    ${safeSection("the bid scope", () => scopeView && scopeView.jobId === openJobId ? scopeHtml() : "")}
     <h3>Proposals</h3>
-    ${proposalNote}
-    ${photoStageHtml()}
-    ${listBlock("materials")}
-    ${listBlock("trim")}
-    ${listBlock("tm")}
+    ${safeSection("the proposals", () => proposalNote)}
+    ${safeSection("the photos", () => photoStageHtml())}
+    ${safeSection("the materials list", () => listBlock("materials"))}
+    ${safeSection("the trim list", () => listBlock("trim"))}
+    ${safeSection("the T&M list", () => listBlock("tm"))}
     <h3>T&amp;M files</h3>
-    ${tmFileNote}
+    ${safeSection("the T&M files", () => tmFileNote)}
     <h3>On the calendar</h3>
-    ${visitHtml}
+    ${safeSection("the calendar", () => visitHtml)}
   </section>`;
 }
 
@@ -1620,7 +1650,11 @@ async function pickScopeJob(jobId) {
   } catch (err) {
     if (mine !== scopeSeq) return;
     scopeMessage = "Could not open this job: " + ((err && err.message) || "unexpected error") + ".";
-    jobDetail = { jobId, lists: [], files: [], note: scopeMessage, proposalReason: "", listsFailed: true };
+    if (!(jobDetail && jobDetail.jobId === jobId && !jobDetail.loading && !jobDetail.note)) {
+      jobDetail = { jobId, lists: [], files: [], note: scopeMessage, proposalReason: "", listsFailed: true };
+    } else {
+      jobDetail = Object.assign({}, jobDetail, { screenError: scopeMessage });
+    }
     try { draw(); show("scope"); } catch { /* the message above is already in state */ }
   }
   if (mine === scopeSeq) scrollToJobDetail();
@@ -2056,13 +2090,15 @@ function show(tab) {
     }).catch(() => {});
   }
   if (tab === "pto" && !ptoQuiet) {
+    ptoInitialLoading = true;
     syncPto().then(() => {
       if (currentTab !== "pto") return;
       ptoQuiet = true;
+      ptoInitialLoading = false;
       draw();
       show("pto");
       ptoQuiet = false;
-    }).catch(() => {});
+    }).catch(() => { ptoInitialLoading = false; });
   }
   document.querySelectorAll(".apptab").forEach((button) => {
     const on = button.getAttribute("data-tab") === tab;

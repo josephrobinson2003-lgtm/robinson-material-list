@@ -225,6 +225,24 @@ details.cat .badge.zero{background:#c9d2e0}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
+.loading{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:22px 8px;color:var(--navy)}
+.loading.compact{padding:8px}
+.loading-inline{display:inline-flex;align-items:center;gap:6px;vertical-align:middle;margin-right:6px;color:inherit}
+.app-loading{display:flex;justify-content:flex-start;padding:0 2px 6px;color:var(--navy)}
+.app-loading:empty{display:none}
+.load-ring{display:block;color:var(--navy)}
+.load-track{stroke:var(--accent);stroke-width:1.5;stroke-dasharray:2 4;opacity:.7}
+.load-label{margin:0;font-weight:700;letter-spacing:.3px;color:var(--navy)}
+.load-spin{transform-box:view-box;transform-origin:50% 50%;animation:load-spin 3.2s linear infinite}
+.load-icon{transform-box:fill-box}
+@keyframes load-spin{to{transform:rotate(360deg)}}
+@keyframes load-pulse{0%,100%{opacity:.45}50%{opacity:1}}
+@media (prefers-reduced-motion: reduce){.load-spin{animation:load-pulse 1.6s ease-in-out infinite}}
+@media (prefers-color-scheme: dark){
+  .loading,.app-loading,.load-ring,.load-label{color:#dbe6fb}
+  .load-track{stroke:#FFC20E}
+}
+:root[data-theme="dark"] .loading,:root[data-theme="dark"] .app-loading,:root[data-theme="dark"] .load-ring,:root[data-theme="dark"] .load-label{color:#dbe6fb}
 .jobscreen-bar{position:sticky;top:0;z-index:5;background:var(--bg,#f3f5f9);padding:6px 0 8px}
 .jobscreen-bar .btn{width:100%;height:48px;font-size:16px}
 .skel{height:14px;border-radius:7px;margin:8px 0;background:linear-gradient(90deg,#e6ebf2 25%,#f4f6fa 50%,#e6ebf2 75%);background-size:200% 100%;animation:skel 1.2s ease-in-out infinite}
@@ -357,6 +375,7 @@ h3{margin:12px 0 6px;font-size:15px}
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
 </nav>
 <main id="materials_panel">
+<div class="app-loading" id="materials_loading" role="status" aria-live="polite"></div>
 <div class="notice" id="notice" role="region" aria-label="Saved lists">
   <p><b>Your lists now save on this phone.</b> If you close the app before sending, the unfinished list is still here when you come back. Tap <b>Previous Lists</b> to open one of the last 3. Each one shows the job address and date. This note only shows once.</p>
   <button type="button" class="btn new" id="notice_ok">Got it</button>
@@ -400,7 +419,7 @@ h3{margin:12px 0 6px;font-size:15px}
 </form>
 <footer class="foot">Robinson Electrical LLC &middot; 314-578-4050 &middot; Lists save on this phone (last 3). <button type="button" class="textlink privacy-reopen">Privacy notice</button></footer>
 </main>
-<div id="crew_panels"></div>
+<div id="crew_panels"><div class="loading" role="status" aria-live="polite"><svg class="load-ring" viewBox="0 0 100 100" width="72" height="72" aria-hidden="true"></svg><p class="load-label">Loading…</p></div></div>
 
 <div class="bar" id="material_bar"><div class="in">
   <div class="count"><b id="cnt">0</b> <span id="cntlbl">items</span><small id="cntsub">No items entered yet</small></div>
@@ -1888,6 +1907,14 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
     </div>
   </div>
 </div>
+<script type="module">
+  import { loadingHtml } from "./js/loading.js";
+  const panels = document.getElementById("crew_panels");
+  if (panels && !panels.querySelector("#timecards_panel")) panels.innerHTML = loadingHtml({ label: "Loading…" });
+  const mat = document.getElementById("materials_loading");
+  const select = document.getElementById("h_address");
+  if (mat && select && select.options.length <= 1) mat.innerHTML = loadingHtml({ inline: true, size: 28, label: "Loading jobs…" });
+</script>
 <script type="module" src="js/crew-ui.js"></script>
 </body>
 </html>
