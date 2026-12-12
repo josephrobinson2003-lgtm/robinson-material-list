@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync, existsSync } from "node:fs";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
+import { createJobCache } from "../js/job-cache.js";
 
 // jsdom is a test-only tool kept outside the repo (/workspace/jsdom-tools). Without it these DOM tests are skipped, not failed.
 const candidates = ["/workspace/jsdom-tools/node_modules/jsdom/package.json", new URL("../node_modules/jsdom/package.json", import.meta.url).pathname];
@@ -34,6 +35,7 @@ function detailResponse() {
 }
 
 let run = 0;
+const TOKEN = "test-token-1234567890";
 const openDoms = [];
 // The app keeps a one-second clock timer, so each jsdom window is closed after its test or the test process never exits.
 const clockTimers = [];
@@ -43,7 +45,7 @@ test.after(() => {
   for (const dom of openDoms) { try { dom.window.close(); } catch { /* already closed */ } }
   for (const id of clockTimers) clearInterval(id);
 });
-async function boot(routes) {
+async function boot(routes, seed, opts) {
   run += 1;
   const dom = new JSDOM(html, { url: "https://localhost/", pretendToBeVisual: true });
   const w = dom.window;
@@ -65,14 +67,17 @@ async function boot(routes) {
   }
   globalThis.scrollTo = () => {};
   w.localStorage.setItem("re_backend_url", "https://script.google.com/macros/s/test/exec");
-  w.localStorage.setItem("re_employee_token", "test-token-1234567890");
+  w.localStorage.setItem("re_employee_token", TOKEN);
+  if (seed) seed(w.localStorage);
   const errors = [];
   w.addEventListener("error", (e) => errors.push(String(e.error || e.message)));
   const ui = await import(pathToFileURL(new URL("js/crew-ui.js", root).pathname).href + "?run=" + run);
-  await ui.startCrewApp();
-  await settle();
   openDoms.push(dom);
-  return { w, calls, errors, dom };
+  const started = ui.startCrewApp();
+  if (opts && opts.noWait) return { w, calls, errors, dom, started };
+  await started;
+  await settle();
+  return { w, calls, errors, dom, started };
 }
 
 async function settle(ms = 60) {
@@ -173,4 +178,202 @@ test("the loading ring markup has six electrical icons and follows reduced motio
   assert.match(css, /prefers-color-scheme: dark/);
   assert.equal(safeSection("x", () => { throw new Error("boom"); }).includes("Could not show x (boom)"), true);
   assert.equal(safeSection("x", () => "<p>ok</p>"), "<p>ok</p>");
+});
+
+
+// ---- 1.10.5: phone cache, prefetch, warm-up ----
+const FRESH_AGO = () => Date.now();
+const OLD = () => Date.now() - 60000;
+const cacheAt = (storage, clock) => createJobCache(storage, TOKEN, clock || FRESH_AGO);
+const withoutProposal = () => Object.assign(detailResponse(), { proposals: { status: 200, files: [], tmFiles: [], reason: "none" } });
+const hintCount = (w) => w.document.querySelectorAll("[data-updating]").length;
+const jobDetailCalls = (calls) => calls.filter((path) => path === "/api/jobs/detail").length;
+
+maybe("launch sends the health warm-up first", async () => {
+  const { calls } = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
+  assert.equal(calls[0], "/api/health", calls.join(","));
+  assert.ok(calls.indexOf("/api/jobs") > 0);
+});
+
+maybe("a saved jobs list shows at once with Updating..., then the hint goes when nothing changed", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const seed = (storage) => cacheAt(storage, OLD).putList({ status: 200, jobs: [JOB], canEdit: true });
+  const { w, started } = await boot(baseRoutes({ "/api/jobs": async () => { await gate; return { status: 200, jobs: [JOB], canEdit: true }; } }), seed, { noWait: true });
+  await settle(20);
+  w.document.querySelector('[data-tab="scope"]').click();
+  assert.ok(w.document.querySelector('[data-scope-job="job_rush"]'), "the saved list is on screen before the server answers");
+  assert.equal(w.document.querySelector("#scope_jobs .loading"), null, "no loading ring when a saved copy exists");
+  assert.ok(hintCount(w) >= 1, "Updating... is shown");
+  assert.match(w.document.getElementById("scope_panel").textContent, /Updating…/);
+  release();
+  await started;
+  await settle();
+  assert.equal(hintCount(w), 0);
+  assert.ok(w.document.querySelector('[data-scope-job="job_rush"]'));
+});
+
+maybe("another person's saved copy is removed and never shown", async () => {
+  const seed = (storage) => {
+    const other = createJobCache(storage, "other-token-99999999", FRESH_AGO);
+    other.putList({ status: 200, jobs: [Object.assign({}, JOB, { jobId: "job_other", jobLabel: "9 Secret Rd" })], canEdit: false });
+    other.putDetail("job_rush", detailResponse());
+  };
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }), seed);
+  assert.equal(/9 Secret Rd/.test(w.document.body.textContent), false);
+  const keys = [];
+  for (let i = 0; i < w.localStorage.length; i += 1) keys.push(w.localStorage.key(i));
+  const own = createJobCache(w.localStorage, TOKEN);
+  assert.ok(own.getList(), "this user's own list was saved");
+  assert.equal(keys.some((key) => /re_jc1:/.test(key) && !/re_jc1:[0-9a-f]{16}:/.test(key)), false);
+  const tags = new Set(keys.filter((key) => key.indexOf("re_jc1:") === 0).map((key) => key.split(":")[1]));
+  assert.equal(tags.size, 1, "only one user's copies remain: " + Array.from(tags).join(","));
+});
+
+maybe("a saved job screen opens at once with Updating..., and an unchanged answer does not redraw it", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
+  const { w, calls } = await boot(baseRoutes({ "/api/jobs/detail": async () => { await gate; return detailResponse(); } }), seed);
+  await openJob(w);
+  const card = w.document.getElementById("job_detail_card");
+  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "PN0226.pdf is there before the server answers");
+  assert.equal(card.querySelector(".loading"), null);
+  assert.equal(card.querySelectorAll("[data-updating]").length, 1);
+  assert.match(card.textContent, /Updating…/);
+  card.setAttribute("data-mark", "same-node");
+  release();
+  await settle();
+  const after = w.document.getElementById("job_detail_card");
+  assert.equal(after.getAttribute("data-mark"), "same-node", "nothing changed, so nothing was redrawn");
+  assert.equal(after.querySelectorAll("[data-updating]").length, 0);
+  assert.equal(jobDetailCalls(calls), 1);
+});
+
+maybe("a changed answer replaces the saved screen, and the new copy is saved", async () => {
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", withoutProposal()); };
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": async () => { await gate; return detailResponse(); } }), seed);
+  await openJob(w);
+  let card = w.document.getElementById("job_detail_card");
+  assert.match(card.textContent, /No proposal was found/, "the saved copy shows first");
+  assert.equal(card.querySelectorAll("[data-updating]").length, 1);
+  release();
+  await settle();
+  card = w.document.getElementById("job_detail_card");
+  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the new answer shows the proposal");
+  assert.equal(card.querySelectorAll("[data-updating]").length, 0);
+  const saved = cacheAt(w.localStorage).getDetail("job_rush");
+  assert.equal(saved.data.proposals.files.length, 1);
+});
+
+maybe("opening a job saves it, and opening it again right away needs no server call", async () => {
+  const { w, calls } = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
+  await openJob(w);
+  assert.equal(jobDetailCalls(calls), 1);
+  assert.ok(cacheAt(w.localStorage).getDetail("job_rush"));
+  w.document.getElementById("job_back").click();
+  await settle();
+  w.document.querySelector('[data-scope-job="job_rush"]').click();
+  await settle(20);
+  const card = w.document.getElementById("job_detail_card");
+  assert.ok(card.querySelector("[data-open-file]"));
+  assert.equal(jobDetailCalls(calls), 1, "a copy under 15 seconds old is used as is");
+  assert.equal(card.querySelectorAll("[data-updating]").length, 0);
+});
+
+maybe("if the refresh fails the saved copy stays on screen with a note", async () => {
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => ({ status: 500, error: "server-error" }) }), seed);
+  await openJob(w);
+  const card = w.document.getElementById("job_detail_card");
+  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the proposal button is still there");
+  assert.match(card.textContent, /Could not refresh/);
+  assert.equal(card.querySelectorAll("[data-updating]").length, 0);
+});
+
+maybe("File away drops the saved screen before reading the job again", async () => {
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
+  const seen = [];
+  let storageRef = null;
+  const second = Object.assign(detailResponse(), { lists: { status: 200, lists: [] } });
+  const { w, calls } = await boot(baseRoutes({
+    "/api/jobs": () => ({ status: 200, jobs: [JOB], canEdit: true }),
+    "/api/jobs/file": () => ({ status: 200, ok: true, folderMoved: true }),
+    "/api/jobs/detail": () => { seen.push(storageRef ? !!cacheAt(storageRef).getDetail("job_rush") : null); return seen.length === 1 ? detailResponse() : second; }
+  }), seed);
+  storageRef = w.localStorage;
+  await openJob(w);
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], true, "the first read happens with the old copy saved");
+  const button = w.document.querySelector('[data-file-job="job_rush"]');
+  assert.ok(button, "Joe (owner) sees File away");
+  button.click();
+  await settle();
+  assert.ok(calls.includes("/api/jobs/file"));
+  assert.equal(seen.length, 2, "the job was read again after filing");
+  assert.equal(seen[1], false, "the old saved copy was gone before that read");
+  assert.match(w.document.getElementById("job_detail_card").textContent, /Box|No materials list/);
+});
+
+maybe("opening a contractor loads its jobs in the background, 3 at a time, skipping fresh ones", async () => {
+  const many = [1, 2, 3, 4, 5, 6, 7].map((n) => Object.assign({}, JOB, { jobId: "job_" + n, address: n + " Elm St, Town, MO 63000", jobLabel: n + " Elm St, Town, MO 63000" }));
+  const detailFor = (id) => Object.assign(detailResponse(), { jobId: id, job: many.find((j) => j.jobId === id), proposals: { status: 200, files: [], tmFiles: [], reason: "none" } });
+  const gates = [];
+  let active = 0;
+  let peak = 0;
+  const started = [];
+  const seed = (storage) => { cacheAt(storage).putList({ status: 200, jobs: many, canEdit: false }); cacheAt(storage).putDetail("job_3", detailFor("job_3")); };
+  const { w, calls } = await boot(baseRoutes({
+    "/api/jobs": () => ({ status: 200, jobs: many, canEdit: false }),
+    "/api/jobs/detail": (body) => new Promise((resolve) => {
+      active += 1; peak = Math.max(peak, active); started.push(body.jobId);
+      gates.push(() => { active -= 1; resolve(detailFor(body.jobId)); });
+    })
+  }), seed);
+  w.document.querySelector('[data-tab="scope"]').click();
+  const group = Array.from(w.document.querySelectorAll("details[data-group]")).find((node) => node.querySelector("[data-scope-job]"));
+  assert.ok(group, "a contractor group is on the list");
+  assert.equal(jobDetailCalls(calls), 0, "nothing loads until a contractor is opened");
+  group.open = true;
+  group.dispatchEvent(new w.Event("toggle"));
+  await settle(10);
+  assert.equal(started.length, 3, "three at a time");
+  assert.equal(started.includes("job_3"), false, "job_3 already has a fresh copy");
+  while (gates.length) { gates.shift()(); await settle(5); }
+  assert.equal(peak, 3);
+  assert.deepEqual(started.slice().sort(), ["job_1", "job_2", "job_4", "job_5", "job_6", "job_7"]);
+  const saved = cacheAt(w.localStorage);
+  for (let n = 1; n <= 7; n += 1) assert.ok(saved.getDetail("job_" + n), "job_" + n + " is saved");
+  group.dispatchEvent(new w.Event("toggle"));
+  await settle(10);
+  assert.equal(started.length, 6, "opening it again right away loads nothing new");
+});
+
+maybe("touching a job row starts loading it, and the tap shares that same call", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const { w, calls } = await boot(baseRoutes({ "/api/jobs/detail": async () => { await gate; return detailResponse(); } }));
+  w.document.querySelector('[data-tab="scope"]').click();
+  const row = w.document.querySelector('[data-scope-job="job_rush"]');
+  row.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  await settle(10);
+  assert.equal(jobDetailCalls(calls), 1, "the touch started the load");
+  row.click();
+  await settle(10);
+  assert.equal(jobDetailCalls(calls), 1, "the tap joined the call that was already running");
+  release();
+  await settle();
+  assert.ok(w.document.querySelector('#job_detail_card [data-open-file]'));
+  assert.equal(jobDetailCalls(calls), 1);
+});
+
+maybe("a rejected token removes this user's saved copies", async () => {
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
+  const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => ({ status: 401, error: "unauthenticated" }) }), seed);
+  await openJob(w);
+  const keys = [];
+  for (let i = 0; i < w.localStorage.length; i += 1) keys.push(w.localStorage.key(i));
+  assert.equal(keys.filter((key) => key.indexOf("re_jc1:") === 0).length, 0, keys.join(","));
 });

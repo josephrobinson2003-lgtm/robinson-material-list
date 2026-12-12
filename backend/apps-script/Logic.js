@@ -1732,6 +1732,100 @@ function prefetchedDeps(deps, paths) {
 }
 
 /** One call for the whole job screen: scope, lists, proposals, T&M files, photos by stage, and the calendar. */
+/* ---- Short-lived server cache (CacheService behind deps.cache). Auth is always checked before any read here. ---- */
+var JOB_DETAIL_CACHE_SECONDS = 300;
+var JOBS_LIST_CACHE_SECONDS = 120;
+var CACHE_CHUNK_CHARS = 90000;
+var JOBS_EPOCH_KEY = "jobs-epoch-v1";
+
+function cacheOf_(deps) {
+  return deps && deps.cache && typeof deps.cache.get === "function" && typeof deps.cache.put === "function" ? deps.cache : null;
+}
+
+/** JSON with every non-ASCII character escaped, so one character is one byte and a 90000-character chunk stays under the 100KB value limit. */
+function asciiJson_(value) {
+  return JSON.stringify(value).replace(/[\u0080-\uffff]/g, function (ch) {
+    return "\\u" + ("0000" + ch.charCodeAt(0).toString(16)).slice(-4);
+  });
+}
+
+/** Store text under key, split in chunks when it is over 90000 characters. The small index entry is written last. */
+function bigCachePut(cache, key, text, seconds) {
+  var count = Math.max(1, Math.ceil(text.length / CACHE_CHUNK_CHARS));
+  for (var i = 0; i < count; i++) cache.put(key + "#" + i, text.slice(i * CACHE_CHUNK_CHARS, (i + 1) * CACHE_CHUNK_CHARS), seconds + 10);
+  cache.put(key, JSON.stringify({ n: count, len: text.length, at: Date.now() }), seconds);
+  return count;
+}
+
+/** Returns { text, ageSec } or null when anything is missing. */
+function bigCacheGet(cache, key) {
+  var index = null;
+  try { index = JSON.parse(cache.get(key) || "null"); } catch (err) { index = null; }
+  if (!index || !(index.n >= 1) || index.n > 50) return null;
+  var parts = [];
+  for (var i = 0; i < index.n; i++) {
+    var chunk = cache.get(key + "#" + i);
+    if (chunk == null) return null;
+    parts.push(chunk);
+  }
+  var text = parts.join("");
+  if (text.length !== index.len) return null;
+  return { text: text, ageSec: Math.max(0, Math.round((Date.now() - (index.at || 0)) / 1000)) };
+}
+
+function bigCacheRemove(cache, key) {
+  var index = null;
+  try { index = JSON.parse(cache.get(key) || "null"); } catch (err) { index = null; }
+  var remove = cache.remove ? function (k) { cache.remove(k); } : function (k) { cache.put(k, "", 1); };
+  remove(key);
+  if (index && index.n >= 1 && index.n <= 50) for (var i = 0; i < index.n; i++) remove(key + "#" + i);
+}
+
+function jobsEpoch_(cache) {
+  var epoch = "";
+  try { epoch = cache.get(JOBS_EPOCH_KEY) || ""; } catch (err) { epoch = ""; }
+  return epoch || "0";
+}
+
+/** A job edit, filing, or scope change: every cached jobs list and job screen stops matching at once. */
+function bumpJobsEpoch(deps) {
+  var cache = cacheOf_(deps);
+  if (!cache) return;
+  try { cache.put(JOBS_EPOCH_KEY, String(Date.now()) + "." + Math.floor(Math.random() * 1000000), 21600); } catch (err) { /* entries expire by themselves */ }
+}
+
+function jobDetailCacheKey_(cache, jobId, withSchedule) {
+  return "jd5:" + jobsEpoch_(cache) + ":" + String(jobId).slice(0, 80) + (withSchedule ? ":s" : ":n");
+}
+
+/** An upload, a list save, or a T&M save for one job: drop only that job's cached screen. */
+function invalidateJobDetail(deps, jobId) {
+  var cache = cacheOf_(deps);
+  if (!cache) return;
+  if (!jobId) { bumpJobsEpoch(deps); return; }
+  try {
+    bigCacheRemove(cache, jobDetailCacheKey_(cache, jobId, true));
+    bigCacheRemove(cache, jobDetailCacheKey_(cache, jobId, false));
+  } catch (err) { bumpJobsEpoch(deps); }
+}
+
+/** The shared jobs list, cached about 2 minutes. Only called after the token check. */
+function cachedJobRows_(deps) {
+  var cache = cacheOf_(deps);
+  if (!cache) return { rows: deps.listJobs ? deps.listJobs() : [], cache: "off" };
+  var key = "jobs-list-v1:" + jobsEpoch_(cache);
+  try {
+    var hit = bigCacheGet(cache, key);
+    if (hit) {
+      var rows = JSON.parse(hit.text);
+      if (rows && rows.length != null) return { rows: rows, cache: "hit", ageSec: hit.ageSec };
+    }
+  } catch (err) { /* read the sheet instead */ }
+  var fresh = deps.listJobs ? deps.listJobs() : [];
+  try { bigCachePut(cache, key, asciiJson_(fresh), JOBS_LIST_CACHE_SECONDS); } catch (err2) { /* read again next time */ }
+  return { rows: fresh, cache: "miss" };
+}
+
 function jobDetailRequest(req, deps, jobs) {
   var started = Date.now();
   var jobId = String((req.body && req.body.jobId) || (req.query && req.query.jobId) || "");
@@ -1739,17 +1833,33 @@ function jobDetailRequest(req, deps, jobs) {
   var row = null;
   for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
   if (!row) return { status: 404, error: "unknown-job" };
+  var withSchedule = !(req.body && req.body.withSchedule === false);
+  var detailCache = cacheOf_(deps);
+  var detailKey = detailCache ? jobDetailCacheKey_(detailCache, jobId, withSchedule) : "";
+  if (detailCache) {
+    try {
+      var cachedDetail = bigCacheGet(detailCache, detailKey);
+      if (cachedDetail) {
+        var served = JSON.parse(cachedDetail.text);
+        served.job = publicJobRecord(row);
+        served.timing = { cache: "hit", ageSec: cachedDetail.ageSec, total: Date.now() - started };
+        return served;
+      }
+    } catch (err) { /* build it fresh */ }
+  }
   var graphOn = !!(deps.graphConfigured && deps.graphConfigured());
   var folderNames = contractorFolderNames(deps);
   var paths = graphOn ? jobDetailPrefetchPaths(row, folderNames) : [];
   var fast = prefetchedDeps(graphOn ? deps : Object.assign({}, deps, { graphListMany: null }), paths);
-  var timing = { prefetch: Date.now() - started, prefetchedFolders: fast.prefetchedCount() };
+  var timing = { cache: detailCache ? "miss" : "off", prefetch: Date.now() - started, prefetchedFolders: fast.prefetchedCount() };
+  var partFailed = false;
   function part(name, subPath, body) {
     var t = Date.now();
     var out;
     try { out = handleRequest({ method: "POST", path: subPath, token: req.token, body: body, query: {} }, fast); }
     catch (err) { out = { status: 502, error: "server-error" }; }
     timing[name] = Date.now() - t;
+    if ((!out || out.status !== 200) && (name === "scope" || name === "lists" || name === "proposals")) partFailed = true;
     return out || { status: 502, error: "server-error" };
   }
   var scope = part("scope", "/api/scope", { jobId: jobId });
@@ -1765,14 +1875,14 @@ function jobDetailRequest(req, deps, jobs) {
       photos[stageId] = got.status === 200 ? (got.photos || []).map(function (item) { return { id: String(item.id || ""), name: String(item.name || "") }; }) : [];
     });
   }
-  var schedule = req.body && req.body.withSchedule === false ? null : part("schedule", "/api/jobs/schedule", {});
+  var schedule = withSchedule ? part("schedule", "/api/jobs/schedule", {}) : null;
   timing.total = Date.now() - started;
   function strip(res) {
     var copy = {};
     Object.keys(res || {}).forEach(function (key) { copy[key] = res[key]; });
     return copy;
   }
-  return {
+  var detail = {
     status: 200,
     ok: true,
     jobId: jobId,
@@ -1785,6 +1895,18 @@ function jobDetailRequest(req, deps, jobs) {
     schedule: schedule ? strip(schedule) : null,
     timing: timing
   };
+  var proposalWhy = (proposals && proposals.reason) || "";
+  var cacheable = !partFailed && (proposalWhy === "" || proposalWhy === "none");
+  if (detailCache && cacheable) {
+    try {
+      var toStore = {};
+      Object.keys(detail).forEach(function (key) { if (key !== "timing") toStore[key] = detail[key]; });
+      bigCachePut(detailCache, detailKey, asciiJson_(toStore), JOB_DETAIL_CACHE_SECONDS);
+    } catch (err) { timing.cache = "miss-not-stored"; }
+  } else if (detailCache) {
+    timing.cache = "miss-not-stored";
+  }
+  return detail;
 }
 
 function handleRequest(req, deps) {
@@ -1829,6 +1951,7 @@ function handleRequest(req, deps) {
     var material = sanitizeMaterial(req.body, employee);
     if (!material.jobId) material.jobId = jobIdForLabel(material.address);
     deps.saveMaterial(material);
+    invalidateJobDetail(deps, material.jobId);
     var tmSaved = false;
     if (material.listKind === "tm" && deps.saveJobText) {
       var tmJobs = deps.listJobs ? deps.listJobs() : [];
@@ -1841,6 +1964,7 @@ function handleRequest(req, deps) {
         catch (err) { tmSaved = false; }
       }
     }
+    if (tmSaved) invalidateJobDetail(deps, material.jobId);
     return { status: 202, acknowledged: true, listId: material.listId, jobId: material.jobId, tmSaved: material.listKind === "tm" ? tmSaved : undefined };
   }
 
@@ -2003,12 +2127,15 @@ function handlePtoRoute(req, deps, employee, path) {
 
 function handleJobsRoute(req, deps, employee, path) {
   var crewEdit = deps.jobsCrewEdit && deps.jobsCrewEdit() === true;
-  var jobs = deps.listJobs ? deps.listJobs() : [];
+  var editing = path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile";
+  var jobsRead = editing ? { rows: (deps.listJobs ? deps.listJobs() : []), cache: "off" } : cachedJobRows_(deps);
+  var jobs = jobsRead.rows;
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs") {
     return {
       status: 200,
       jobs: jobs.filter(function (row) { return row && row.status !== "archived"; }).map(publicJobRecord),
-      canEdit: canEditJobs(employee, crewEdit)
+      canEdit: canEditJobs(employee, crewEdit),
+      timing: { cache: jobsRead.cache }
     };
   }
   if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile")) {
@@ -2019,6 +2146,7 @@ function handleJobsRoute(req, deps, employee, path) {
       var archived = archiveJobRecord(jobs, req.body && req.body.jobId, now);
       if (!archived.ok) return { status: 400, error: archived.reason };
       deps.saveJobs(archived.jobs);
+      bumpJobsEpoch(deps);
       return { status: 200, ok: true };
     }
     if (path === "/api/jobs/file" || path === "/api/jobs/unfile") {
@@ -2050,11 +2178,13 @@ function handleJobsRoute(req, deps, employee, path) {
         return copy;
       });
       deps.saveJobs(nextJobs);
+      bumpJobsEpoch(deps);
       return { status: 200, ok: true, jobStatus: nextStatus, folderMoved: moved, folderReason: moveReason };
     }
     var built = upsertJobRecord(jobs, req.body || {}, now);
     if (!built.ok) return { status: 400, error: built.reason };
     deps.saveJobs(built.jobs);
+    bumpJobsEpoch(deps);
     return { status: 200, ok: true, job: built.job };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/detail") {
@@ -2148,6 +2278,7 @@ function upsertScopeRequest(req, deps) {
   var built = buildScopeRecord(req.body || {}, geo);
   if (!built.ok) return { status: 400, error: built.reason };
   deps.saveScope(built.record);
+  bumpJobsEpoch(deps);
   return { status: 200, ok: true, scope: built.publicView };
 }
 
@@ -2357,6 +2488,7 @@ function handlePhotoRoute(req, deps, employee, path) {
     var stored;
     try { stored = deps.graphUpload(placedCheck.path, req.body.contentBase64) || {}; }
     catch (err) { return { status: 502, error: "upload-failed", detail: String((err && err.message) || err).slice(0, 80) }; }
+    invalidateJobDetail(deps, chosen.row ? chosen.row.jobId : "");
     return { status: 202, acknowledged: true, path: placedCheck.path, fileName: fileName, remoteItemId: stored.id || placedCheck.path, uploadedAt: stored.uploadedAt || new Date().toISOString(), employeeId: employee.employeeId, employeeMicrosoftSignIn: false };
   }
   return { status: 404, error: "not-found" };
