@@ -35,6 +35,38 @@ function detailResponse() {
 }
 
 let run = 0;
+
+/** Just enough IndexedDB for the app's book and photo stores. */
+function fakeIndexedDB() {
+  const stores = {};
+  const db = {
+    objectStoreNames: { contains: (name) => name in stores },
+    createObjectStore(name) { stores[name] = new Map(); },
+    transaction(name) {
+      const store = stores[name];
+      const tx = {
+        objectStore() {
+          return {
+            put(value, key) { store.set(key, value); queueMicrotask(() => tx.oncomplete && tx.oncomplete()); return {}; },
+            get(key) { const request = { result: store.get(key) }; queueMicrotask(() => request.onsuccess && request.onsuccess()); return request; },
+            delete(key) { store.delete(key); queueMicrotask(() => tx.oncomplete && tx.oncomplete()); return {}; }
+          };
+        }
+      };
+      return tx;
+    }
+  };
+  return {
+    open() {
+      const request = { result: db };
+      queueMicrotask(() => {
+        if (!("book" in stores)) { if (request.onupgradeneeded) request.onupgradeneeded(); }
+        if (request.onsuccess) request.onsuccess();
+      });
+      return request;
+    }
+  };
+}
 const TOKEN = "test-token-1234567890";
 const openDoms = [];
 // The app keeps a one-second clock timer, so each jsdom window is closed after its test or the test process never exits.
@@ -50,11 +82,20 @@ async function boot(routes, seed, opts) {
   const dom = new JSDOM(html, { url: "https://localhost/", pretendToBeVisual: true });
   const w = dom.window;
   const calls = [];
+  const bodies = [];
+  globalThis.indexedDB = fakeIndexedDB();
+  if (!w.Blob.prototype.arrayBuffer) {
+    w.Blob.prototype.arrayBuffer = function () {
+      return new Promise((resolve) => { const reader = new w.FileReader(); reader.onload = () => resolve(reader.result); reader.readAsArrayBuffer(this); });
+    };
+  }
   const fakeFetch = async (url, init) => {
     const body = init && init.body ? JSON.parse(init.body) : {};
     const path = body.path || new URL(url).searchParams.get("path") || "";
     calls.push(path);
-    const handler = routes[path];
+    bodies.push(Object.assign({}, body, { token: undefined }));
+    const pattern = Object.keys(routes).find((key) => key.indexOf("re:") === 0 && new RegExp(key.slice(3)).test(path));
+    const handler = routes[path] || (pattern ? routes[pattern] : null);
     const data = handler ? await handler(body) : { status: 404, error: "not-found" };
     return { ok: (data.status || 200) < 400, status: data.status || 200, json: async () => data };
   };
@@ -74,10 +115,10 @@ async function boot(routes, seed, opts) {
   const ui = await import(pathToFileURL(new URL("js/crew-ui.js", root).pathname).href + "?run=" + run);
   openDoms.push(dom);
   const started = ui.startCrewApp();
-  if (opts && opts.noWait) return { w, calls, errors, dom, started };
+  if (opts && opts.noWait) return { w, calls, bodies, errors, dom, started };
   await started;
   await settle();
-  return { w, calls, errors, dom, started };
+  return { w, calls, bodies, errors, dom, started };
 }
 
 async function settle(ms = 60) {
@@ -376,4 +417,131 @@ maybe("a rejected token removes this user's saved copies", async () => {
   const keys = [];
   for (let i = 0; i < w.localStorage.length; i += 1) keys.push(w.localStorage.key(i));
   assert.equal(keys.filter((key) => key.indexOf("re_jc1:") === 0).length, 0, keys.join(","));
+});
+
+
+// ---- 1.10.6: photo upload from the job screen ----
+let photoCounter = 0;
+function pickPhotos(w, count, name) {
+  const files = [];
+  for (let i = 0; i < count; i += 1) {
+    photoCounter += 1;
+    files.push(new w.File([new Uint8Array([0xff, 0xd8, 0xff, photoCounter, i, 1, 2, 3, 0xff, 0xd9])], (name || "IMG") + "_" + photoCounter + ".jpg", { type: "image/jpeg" }));
+  }
+  return files;
+}
+function choosePhotos(w, input, files) {
+  Object.defineProperty(input, "files", { value: files, configurable: true });
+  input.dispatchEvent(new w.Event("change", { bubbles: true }));
+}
+function chooseStage(w, value) {
+  const select = w.document.getElementById("job_photo_stage");
+  select.value = value;
+  select.dispatchEvent(new w.Event("change", { bubbles: true }));
+}
+const UPLOAD_OK = () => ({ status: 202, acknowledged: true, remoteItemId: "item-" + Math.random().toString(16).slice(2), uploadedAt: "2026-12-12T18:00:00Z" });
+const uploadRoute = (handler) => ({ ["re:^/api/job-photos/contractors/[^/]+/jobs/[^/]+/stages/[a-z-]+$"]: handler });
+const uploadBodies = (calls, bodies) => bodies.filter((body, i) => /\/stages\/[a-z-]+$/.test(calls[i]) && body.contentBase64);
+const uploadCalls = (calls) => calls.filter((path) => /\/stages\/[a-z-]+$/.test(path));
+
+maybe("picking photos on the Rough-In input in the job screen uploads them without another tap", async () => {
+  const { w, calls, bodies } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  const input = w.document.getElementById("job_photo_files");
+  assert.ok(input, "the picker is on the job screen");
+  choosePhotos(w, input, pickPhotos(w, 2));
+  await settle(80);
+  const sent = uploadCalls(calls);
+  assert.equal(sent.length, 2, "both photos were sent: " + calls.join(" "));
+  assert.ok(sent.every((path) => /\/stages\/rough-in$/.test(path)), sent.join(" "));
+  assert.ok(sent[0].indexOf(encodeURIComponent("1201 Rushmore, Sikeston, MO 63801")) !== -1);
+  const body = uploadBodies(calls, bodies)[0];
+  assert.equal(body.jobId, "job_rush");
+  assert.ok(body.contentBase64.length > 4);
+  const status = w.document.getElementById("job_photo_status");
+  assert.match(status.textContent, /2 of 2 photos uploaded to Rough-In/);
+  assert.equal(status.querySelector(".warn"), null);
+  assert.equal(w.document.getElementById("job_photo_stage").value, "rough-in", "the stage stays where Joe put it");
+  assert.ok(jobDetailCalls(calls) >= 2, "the job was read again after the upload");
+});
+
+maybe("a pick that finishes after a background redraw still uploads, to the stage Joe chose", async () => {
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", withoutProposal()); };
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": async () => { await gate; return detailResponse(); } }, uploadRoute(UPLOAD_OK))), seed);
+  await openJob(w);
+  const oldInput = w.document.getElementById("job_photo_files");
+  chooseStage(w, "rough-in");
+  assert.ok(oldInput.isConnected);
+  release();
+  await settle();
+  assert.equal(oldInput.isConnected, false, "the refresh redrew the screen and replaced the input");
+  assert.equal(w.document.getElementById("job_photo_stage").value, "rough-in", "the redraw kept the stage");
+  choosePhotos(w, oldInput, pickPhotos(w, 1));
+  await settle(80);
+  const sent = uploadCalls(calls);
+  assert.equal(sent.length, 1, calls.join(" "));
+  assert.match(sent[0], /\/stages\/rough-in$/);
+  assert.match(w.document.getElementById("job_photo_status").textContent, /1 of 1 photo uploaded to Rough-In/);
+});
+
+maybe("when the server refuses the upload the job screen says so, keeps the photo, and Retry sends it", async () => {
+  let fail = true;
+  const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(() => (fail ? { status: 502, error: "upload-failed", detail: "graph-413" } : UPLOAD_OK())))));
+  await openJob(w);
+  chooseStage(w, "rough-in");
+  choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 1));
+  await settle(80);
+  const status = w.document.getElementById("job_photo_status");
+  assert.match(status.textContent, /0 of 1 photo uploaded/);
+  assert.match(status.textContent, /graph-413/);
+  assert.match(status.textContent, /stay on this phone/);
+  assert.ok(status.querySelector(".warn"), "shown as a warning");
+  const button = w.document.getElementById("job_photo_upload");
+  assert.match(button.textContent, /Retry 1 not uploaded/);
+  fail = false;
+  button.click();
+  await settle(80);
+  assert.equal(uploadCalls(calls).length, 2);
+  assert.match(w.document.getElementById("job_photo_status").textContent, /1 of 1 uploaded/);
+  assert.match(w.document.getElementById("job_photo_upload").textContent, /Upload chosen photos/);
+});
+
+maybe("every other way a pick can fail also shows a message", async () => {
+  // Photo uploads not connected.
+  let r = await boot(baseRoutes({ "/api/health": () => ({ status: 200, ok: true, photos: false, theme: "auto" }), "/api/jobs/detail": () => detailResponse() }));
+  await openJob(r.w);
+  choosePhotos(r.w, r.w.document.getElementById("job_photo_files"), pickPhotos(r.w, 1));
+  await settle(80);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /not connected/);
+  assert.equal(uploadCalls(r.calls).length, 0);
+  // A server that does not know the upload route: the answer is shown, not swallowed.
+  const odd = Object.assign({}, JOB, { client: "Nobody Contracting" });
+  r = await boot(baseRoutes({ "/api/jobs": () => ({ status: 200, jobs: [odd], canEdit: true }), "/api/jobs/detail": () => Object.assign(detailResponse(), { job: odd }) }));
+  await openJob(r.w);
+  choosePhotos(r.w, r.w.document.getElementById("job_photo_files"), pickPhotos(r.w, 1));
+  await settle(80);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /server said: not-found/);
+  // The Upload button with nothing chosen and nothing waiting.
+  r = await boot(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
+  await openJob(r.w);
+  r.w.document.getElementById("job_photo_upload").click();
+  await settle(40);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /No photos are waiting/);
+  // A picker that returns no files.
+  choosePhotos(r.w, r.w.document.getElementById("job_photo_files"), []);
+  await settle(40);
+  assert.match(r.w.document.getElementById("job_photo_status").textContent, /No photos were chosen/);
+  // The same photo twice is reported, not silently dropped.
+  const again = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
+  await openJob(again.w);
+  const one = pickPhotos(again.w, 1);
+  choosePhotos(again.w, again.w.document.getElementById("job_photo_files"), one);
+  await settle(80);
+  choosePhotos(again.w, again.w.document.getElementById("job_photo_files"), one);
+  await settle(80);
+  assert.equal(uploadCalls(again.calls).length, 1, "the photo is not sent twice");
+  assert.match(again.w.document.getElementById("job_photo_status").textContent, /already uploaded/);
 });

@@ -32,6 +32,12 @@ let jobs = { jobs: [] };
 let tracking = null;
 let suggestion = null;
 let photoMessage = "";
+/** The Rough-In / Pre / Trim / Finished choice for the job screen, kept across redraws so a background refresh cannot reset it to Pre. */
+let jobPhotoStage = "";
+/** What the last pick did, shown under the picker on the job screen. kind: "" | "ok" | "warn" | "busy". */
+let jobPhotoStatus = { text: "", kind: "" };
+let jobPhotoBusy = false;
+let lastPhotoServerError = "";
 let timeMessage = "";
 let scopeView = null;
 let scopeMessage = "";
@@ -1025,7 +1031,14 @@ function draw() {
   root.querySelectorAll("[data-open-file]").forEach((button) => button.addEventListener("click", () => openFileFromServer(button)));
   root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
-  if ($("job_photo_upload")) $("job_photo_upload").addEventListener("click", () => uploadJobStagePhotos($("job_photo_files") && $("job_photo_files").files));
+  // Bound on the elements themselves, so a pick that finishes after a redraw still lands (a replaced input keeps its own listener).
+  if ($("job_photo_files")) $("job_photo_files").addEventListener("change", (event) => onJobPhotosPicked(event.target));
+  if ($("job_photo_stage")) $("job_photo_stage").addEventListener("change", (event) => { jobPhotoStage = event.target.value; });
+  if ($("job_photo_upload")) $("job_photo_upload").addEventListener("click", () => {
+    const input = $("job_photo_files");
+    if (input && input.files && input.files.length) onJobPhotosPicked(input);
+    else retryJobPhotos();
+  });
   root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
   if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
@@ -1180,7 +1193,12 @@ function photoTransport() {
         uniqueId: String(photo.photoId).slice(-8),
         jobId: photo.jobId
       });
-      return remote && remote.ok ? remote.data : { acknowledged: false };
+      lastPhotoServerError = "";
+      if (remote && remote.signedOut) { lastPhotoServerError = "this phone was signed out"; return { acknowledged: false }; }
+      if (remote && remote.ok) return remote.data;
+      const data = (remote && remote.data) || {};
+      lastPhotoServerError = [data.error || (remote && remote.status ? "status " + remote.status : "no answer"), data.detail, data.code].filter(Boolean).join(" ");
+      return { acknowledged: false };
     }
   };
 }
@@ -1294,7 +1312,9 @@ function photoStageHtml() {
       : "<p>No " + esc(stage.label) + " photos yet.</p>";
     return "<h3>" + esc(stage.label) + " photos" + (rows.length ? " (" + rows.length + ")" : "") + "</h3>" + list;
   }).join("");
-  return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">Upload to this job</button></div>';
+  const chosenStage = jobPhotoStage || (STAGES[0] && STAGES[0].id) || "";
+  const unsent = openJobId ? (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded").length : 0;
+  return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '"' + (stage.id === chosenStage ? " selected" : "") + ">" + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">' + (unsent ? "Retry " + unsent + " not uploaded" : "Upload chosen photos") + '</button></div><p class="hint">Pick the stage, tap Choose photos, and the photos upload as soon as you tap Done.</p><div id="job_photo_status" role="status" aria-live="polite">' + jobPhotoStatusHtml() + "</div>";
 }
 
 /** The jobs list: contractors, the bid finder, the calendar, and Joe's editor. */
@@ -1713,22 +1733,124 @@ async function fileJob(jobId, filing) {
   scrollToJobDetail();
 }
 
-async function uploadJobStagePhotos(fileList) {
+function jobPhotoStatusHtml() {
+  if (!jobPhotoStatus.text) return "";
+  if (jobPhotoStatus.kind === "busy") return '<p class="hint" data-photo-status="busy">' + loadingHtml({ inline: true, size: 24, label: "" }) + esc(jobPhotoStatus.text) + "</p>";
+  return '<p class="' + (jobPhotoStatus.kind === "warn" ? "warn" : "hint") + '" data-photo-status="' + esc(jobPhotoStatus.kind || "info") + '">' + esc(jobPhotoStatus.text) + "</p>";
+}
+
+/** Show a line under the photo picker right away, without redrawing the whole screen. */
+function setJobPhotoStatus(text, kind) {
+  jobPhotoStatus = { text: text || "", kind: kind || "" };
+  const node = $("job_photo_status");
+  if (node) node.innerHTML = jobPhotoStatusHtml();
+}
+
+function photoReasonText(reason) {
+  const known = {
+    "unmatched-contractor": "this job's contractor does not match a Jobs folder",
+    "job-not-confirmed": "the job was not confirmed",
+    "stage-required": "pick a stage first",
+    "empty-file": "the file was empty",
+    "not-connected": "photo uploads are not connected right now (server or OneDrive)",
+    "bytes-missing": "the photo is no longer stored on this phone",
+    "outside-job-photos": "the folder is not allowed",
+    "send-failed": "the server did not answer",
+    "not-acknowledged": "the server did not confirm the upload"
+  };
+  return known[reason] || String(reason || "unknown reason");
+}
+
+/** Upload one photo that is already saved on this phone, and keep its new status. Returns "" on success or the reason. */
+async function sendJobPhoto(photo) {
+  const result = await uploadPhoto(photo, photoTransport());
+  const index = state.photos.findIndex((item) => item.photoId === photo.photoId);
+  if (index !== -1 && result.photo) state.photos[index] = result.photo;
+  if (result.ok) return "";
+  const why = photoReasonText(result.reason);
+  return lastPhotoServerError && (result.reason === "send-failed" || result.reason === "not-acknowledged") ? "server said: " + lastPhotoServerError : why;
+}
+
+function onJobPhotosPicked(input) {
+  const files = Array.from((input && input.files) || []);
+  const stage = jobPhotoStage || ($("job_photo_stage") && $("job_photo_stage").value) || "";
+  try { if (input) input.value = ""; } catch { /* the files are already copied */ }
+  return uploadJobStagePhotos(files, stage);
+}
+
+/** Photos picked on the job screen: save each on the phone, send it, and always say what happened. */
+async function uploadJobStagePhotos(fileList, stageId) {
+  const files = Array.from(fileList || []);
   const saved = (jobs.jobs || []).find((item) => item.jobId === openJobId);
-  const stage = $("job_photo_stage") && $("job_photo_stage").value;
-  if (!saved || !stage) return;
+  const stage = stageId || jobPhotoStage || "";
+  if (jobPhotoBusy) { setJobPhotoStatus("Still uploading the last photos. Wait for them to finish, then pick again.", "warn"); return; }
+  if (!saved) { setJobPhotoStatus("Open a job first, then add photos.", "warn"); return; }
+  if (!stage) { setJobPhotoStatus("Pick a stage first (Pre, Rough-In, Trim, or Finished).", "warn"); return; }
+  if (!files.length) { setJobPhotoStatus("No photos were chosen. Tap Choose photos; they upload as soon as you tap Done.", "warn"); return; }
+  jobPhotoBusy = true;
+  const stageLabel = (STAGES.find((item) => item.id === stage) || { label: stage }).label;
   const job = { jobId: saved.jobId, jobLabel: saved.jobLabel, client: saved.client || "", status: saved.status, confirmed: true };
-  for (const file of Array.from(fileList || [])) {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const planned = await planPhoto({ employeeId: state.employeeId, job, stageId: stage, bytes, addedAt: new Date(), photos: state.photos });
-    if (!planned.ok) { photoMessage = planned.reason || "Could not add that photo."; continue; }
-    try { await blobStore.put(planned.photo.photoId, bytes); } catch { continue; }
-    state.photos.push(planned.photo);
-    await uploadPhoto(planned.photo, photoTransport());
+  let sent = 0;
+  let skipped = 0;
+  const failures = [];
+  try {
+    for (let i = 0; i < files.length; i += 1) {
+      const file = files[i];
+      const name = (file && file.name) || "photo " + (i + 1);
+      setJobPhotoStatus("Uploading " + (i + 1) + " of " + files.length + " to " + stageLabel + "…", "busy");
+      try {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const planned = await planPhoto({ employeeId: state.employeeId, job, stageId: stage, bytes, addedAt: new Date(), photos: state.photos });
+        let photo = planned.ok ? planned.photo : null;
+        if (!planned.ok) {
+          if (planned.reason === "duplicate" && planned.photo && planned.photo.status === "uploaded") { skipped += 1; continue; }
+          if (planned.reason === "duplicate" && planned.photo) photo = planned.photo;
+          else { failures.push(name + ": " + photoReasonText(planned.reason)); continue; }
+        }
+        try { await blobStore.put(photo.photoId, bytes); }
+        catch { failures.push(name + ": could not keep it on this phone"); continue; }
+        if (planned.ok) state.photos.push(photo);
+        const why = await sendJobPhoto(photo);
+        if (why) failures.push(name + ": " + why); else sent += 1;
+      } catch (err) {
+        failures.push(name + ": " + ((err && err.message) || "unexpected error"));
+      }
+    }
+  } finally {
+    jobPhotoBusy = false;
   }
-  await persist();
-  invalidateJob(saved.jobId);
-  await reloadJobDetail(saved.jobId);
+  try { await persist(); } catch { /* the photos are in memory; the next save keeps them */ }
+  let text = sent + " of " + files.length + " photo" + (files.length === 1 ? "" : "s") + " uploaded to " + stageLabel + ".";
+  if (skipped) text += " " + skipped + " already uploaded earlier.";
+  if (failures.length) text += " Not uploaded: " + failures.slice(0, 3).join("; ") + (failures.length > 3 ? "; and " + (failures.length - 3) + " more" : "") + ". They stay on this phone. Tap Retry.";
+  setJobPhotoStatus(text, failures.length ? "warn" : "ok");
+  if (sent) {
+    invalidateJob(saved.jobId);
+    try { await reloadJobDetail(saved.jobId); } catch { /* the saved screen is refreshed on the next open */ }
+  }
+  draw(); show("scope");
+}
+
+/** The Retry button: send photos already saved on this phone for the open job that never went up. */
+async function retryJobPhotos() {
+  const waiting = (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded");
+  if (!waiting.length) { setJobPhotoStatus("No photos are waiting. Tap Choose photos to add some; they upload as soon as you tap Done.", "warn"); return; }
+  if (jobPhotoBusy) { setJobPhotoStatus("Still uploading the last photos.", "warn"); return; }
+  jobPhotoBusy = true;
+  let sent = 0;
+  const failures = [];
+  try {
+    for (let i = 0; i < waiting.length; i += 1) {
+      setJobPhotoStatus("Uploading " + (i + 1) + " of " + waiting.length + "…", "busy");
+      try {
+        const why = await sendJobPhoto(waiting[i]);
+        if (why) failures.push(waiting[i].fileName + ": " + why); else sent += 1;
+      } catch (err) { failures.push(waiting[i].fileName + ": " + ((err && err.message) || "unexpected error")); }
+    }
+  } finally { jobPhotoBusy = false; }
+  try { await persist(); } catch { /* kept in memory */ }
+  setJobPhotoStatus(sent + " of " + waiting.length + " uploaded." + (failures.length ? " Not uploaded: " + failures.slice(0, 3).join("; ") + "." : ""), failures.length ? "warn" : "ok");
+  if (sent) { invalidateJob(openJobId); try { await reloadJobDetail(openJobId); } catch { /* next open refreshes */ } }
   draw(); show("scope");
 }
 
