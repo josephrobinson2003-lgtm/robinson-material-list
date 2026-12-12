@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { checkServerFile, failureReason, fileOpenMessage, fileOpenerFromCapacitor, openJobFile } from "../js/file-viewer.js";
+import { checkServerFile, failureCode, failureReason, fileOpenMessage, fileOpenerFromCapacitor, openJobFile, withCode } from "../js/file-viewer.js";
 
 const GOOD = { ok: true, status: 200, data: { ok: true, name: "Proposal.pdf", mimeType: "application/pdf", contentBase64: "JVBERi0xLjQK" } };
 
@@ -35,7 +35,7 @@ test("every failure gets a clear sentence and nothing opens", async () => {
   assert.equal((await run({ ok: true, status: 200, data: { ok: true, name: "x.pdf", mimeType: "application/pdf", contentBase64: "not base64 !!" } })).reason, "bad-file");
   const offline = await openJobFile({ callBackend: async () => { throw new Error("offline"); }, cap }, { id: "ITEM123456" });
   assert.equal(offline.reason, "network");
-  assert.equal(offline.message, fileOpenMessage("network"));
+  assert.equal(offline.message, fileOpenMessage("network") + " (code network)");
   const signedOut = await openJobFile({ callBackend: async () => ({ signedOut: true, status: 401, data: { error: "unauthenticated" } }), cap }, { id: "ITEM123456" });
   assert.equal(signedOut.signedOut, true);
   assert.equal((await openJobFile({ callBackend: async () => GOOD, cap }, { id: "" })).reason, "file-not-found");
@@ -72,7 +72,7 @@ test("helpers refuse odd server answers and only use the native plugin on a phon
   assert.match(fileOpenMessage("anything-else"), /Could not open/);
 });
 
-test("job pages show buttons, not OneDrive links, and 1.10.2 ships the viewer", () => {
+test("job pages show buttons, not OneDrive links, and 1.10.3 ships the viewer", () => {
   const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
   assert.match(ui, /data-open-file/);
   assert.match(ui, /Opening… /);
@@ -81,8 +81,8 @@ test("job pages show buttons, not OneDrive links, and 1.10.2 ships the viewer", 
   const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(sw, /\.\/js\/file-viewer\.js/);
   const gradle = readFileSync(new URL("../native/android/app/build.gradle", import.meta.url), "utf8");
-  assert.match(gradle, /versionCode 19/);
-  assert.match(gradle, /versionName "1\.10\.2"/);
+  assert.match(gradle, /versionCode 20/);
+  assert.match(gradle, /versionName "1\.10\.3"/);
   const plugin = readFileSync(new URL("../native/android/app/src/main/java/com/robinsonelectrical/crew/FileOpenerPlugin.java", import.meta.url), "utf8");
   assert.match(plugin, /name = "RobinsonFileOpener"/);
   assert.match(plugin, /FileProvider\.getUriForFile/);
@@ -90,4 +90,37 @@ test("job pages show buttons, not OneDrive links, and 1.10.2 ships the viewer", 
   assert.match(activity, /registerPlugin\(FileOpenerPlugin\.class\)/);
   const paths = readFileSync(new URL("../native/android/app/src/main/res/xml/file_paths.xml", import.meta.url), "utf8");
   assert.match(paths, /job-files\//);
+});
+
+test("a failed open shows the server's step code so it can be traced", async () => {
+  const cap = native(async () => {});
+  const res = await openJobFile({ callBackend: async () => ({ ok: false, status: 502, data: { error: "file-unavailable", code: "download-401,content-401", status: 502 } }), cap }, { id: "ITEM123456" });
+  assert.equal(res.reason, "file-unavailable");
+  assert.equal(res.code, "download-401,content-401");
+  assert.match(res.message, /OneDrive did not return the file/);
+  assert.match(res.message, /\(code download-401,content-401\)$/);
+  assert.equal(failureCode({ status: 500, data: {} }, "file-unavailable"), "http-500");
+  assert.equal(failureCode({ status: 502, data: { code: "<script>" } }, "file-unavailable"), "http-502");
+  assert.equal(withCode("x", ""), "x");
+});
+
+test("a tapped job opens its own screen with one server call, and back returns to the list", () => {
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /openJobId \? jobScreenHtml\(\) : jobListHtml\(\)/);
+  assert.match(ui, /← Back to jobs/);
+  assert.match(ui, /callBackend\("\/api\/jobs\/detail", \{ jobId \}\)/);
+  assert.match(ui, /data\.error === "not-found"\) return "legacy"/);
+  assert.match(ui, /history\.pushState\(\{ jobView: jobId \}/);
+  assert.match(ui, /addEventListener\("popstate"/);
+  assert.match(ui, /class="skel"/);
+  assert.match(ui, /data-group="/);
+  assert.match(ui, /jobReturn\.groups\.indexOf\(group\.folder\)/);
+  assert.match(ui, /window\.scrollTo\(0, y\)/);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /\.skel\{/);
+  assert.match(html, /\.jobscreen-bar\{/);
+  const activity = readFileSync(new URL("../native/android/app/src/main/java/com/robinsonelectrical/crew/MainActivity.java", import.meta.url), "utf8");
+  assert.match(activity, /OnBackPressedCallback/);
+  assert.match(activity, /canGoBack\(\)/);
+  assert.match(activity, /goBack\(\)/);
 });

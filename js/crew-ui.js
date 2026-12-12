@@ -41,6 +41,9 @@ let scopeSeq = 0;
 let jobDetail = null;
 let fileOpenNote = { id: "", text: "" };
 let fileOpenBusy = "";
+/** Where to return when the full-screen job view closes: open contractor groups, scroll, and the job that was open. */
+let jobReturn = { groups: [], scrollY: 0, jobId: "" };
+let jobHistoryPushed = false;
 let scheduleView = { matched: [], flagged: [], reason: "" };
 let scheduleLoaded = false;
 let ptoMessage = "";
@@ -748,18 +751,7 @@ function draw() {
     </section>
     <section id="scope_panel" class="crew" hidden>
       <p class="pilot">Each contractor's jobs, with the proposal, photos, materials, and T&amp;M in one place. Task prices are not shown.</p>
-      <section class="card"><h2>Jobs</h2>
-        <p class="hint">${esc(scopeMessage || "Open a contractor, then pick the job.")}</p>
-        ${scopeHtml()}
-        <div class="actions">
-          <button type="button" class="btn secondary" id="scope_find">Find bid from where I am</button>
-        </div>
-        <h3>Contractors</h3>
-        <div id="scope_jobs">${jobButtons()}</div>
-      </section>
-      ${jobDetailHtml()}
-      ${scheduleHtml()}
-      ${canEditJobs ? jobEditorHtml() : ""}
+      ${openJobId ? jobScreenHtml() : jobListHtml()}
     </section>
     <section id="pto_panel" class="crew" hidden>
       ${ptoScreen()}
@@ -885,6 +877,7 @@ function draw() {
   root.querySelectorAll("[data-scope-job]").forEach((button) => button.addEventListener("click", () => {
     pickScopeJob(button.getAttribute("data-scope-job") || "");
   }));
+  if ($("job_back")) $("job_back").addEventListener("click", () => closeJobScreen(false));
   root.querySelectorAll("[data-open-file]").forEach((button) => button.addEventListener("click", () => openFileFromServer(button)));
   root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
@@ -1155,9 +1148,29 @@ function photoStageHtml() {
     const list = rows.length
       ? rows.map((row) => "<p>" + esc(row.name || "Photo") + "</p>").join("")
       : "<p>No " + esc(stage.label) + " photos yet.</p>";
-    return "<h3>" + esc(stage.label) + " photos</h3>" + list;
+    return "<h3>" + esc(stage.label) + " photos" + (rows.length ? " (" + rows.length + ")" : "") + "</h3>" + list;
   }).join("");
   return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">Upload to this job</button></div>';
+}
+
+/** The jobs list: contractors, the bid finder, the calendar, and Joe's editor. */
+function jobListHtml() {
+  return `<section class="card"><h2>Jobs</h2>
+        <p class="hint">${esc(scopeMessage || "Open a contractor, then pick the job.")}</p>
+        ${scopeHtml()}
+        <div class="actions">
+          <button type="button" class="btn secondary" id="scope_find">Find bid from where I am</button>
+        </div>
+        <h3>Contractors</h3>
+        <div id="scope_jobs">${jobButtons()}</div>
+      </section>
+      ${scheduleHtml()}
+      ${canEditJobs ? jobEditorHtml() : ""}`;
+}
+
+/** A tapped job gets its own screen. Back (or the phone's back button) returns to the list as it was. */
+function jobScreenHtml() {
+  return '<div class="jobscreen-bar"><button type="button" class="btn secondary" id="job_back" data-job-back="1">← Back to jobs</button></div>' + jobDetailHtml();
 }
 
 function jobButtons() {
@@ -1165,12 +1178,16 @@ function jobButtons() {
   const groups = groupJobsByContractor(shared.length ? shared : (jobs.jobs || []));
   if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
   return groups.map((group) => {
-    const open = openJobId && group.active.concat(group.filed).some((job) => job.jobId === openJobId);
-    const active = group.active.map((job) => '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>").join("") || "<p>No active jobs.</p>";
+    const remembered = jobReturn.groups.indexOf(group.folder) !== -1;
+    const holdsLast = !!jobReturn.jobId && group.active.concat(group.filed).some((job) => job.jobId === jobReturn.jobId);
+    const open = remembered || holdsLast;
+    const pick = (job) => '<button type="button" class="listpick' + (job.jobId === jobReturn.jobId ? " current" : "") + '" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>";
+    const active = group.active.map(pick).join("") || "<p>No active jobs.</p>";
+    const filedOpen = jobReturn.groups.indexOf(group.folder + "/filed") !== -1 || (!!jobReturn.jobId && group.filed.some((job) => job.jobId === jobReturn.jobId));
     const filed = group.filed.length
-      ? '<details><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map((job) => '<button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>").join("") + "</details>"
+      ? '<details data-group="' + esc(group.folder + "/filed") + '"' + (filedOpen ? " open" : "") + '><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map(pick).join("") + "</details>"
       : "";
-    return '<details' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + filed + "</details>";
+    return '<details data-group="' + esc(group.folder) + '"' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + filed + "</details>";
   }).join("");
 }
 
@@ -1263,9 +1280,12 @@ function jobDetailHtml() {
       ? visits.map((row) => "<p><b>" + esc(row.title || row.address) + "</b> " + esc(row.listKind === "trim" ? "Trim" : "Materials") + "<br>" + esc(row.start ? formatChicagoLabel(row.start) : "") + "</p>").join("")
       : "<p>Nothing on the calendar matches this job.</p>");
   if (jobDetail && jobDetail.loading) {
+    const skel = (title) => "<h3>" + title + '</h3><div class="skel"></div><div class="skel short"></div>';
     return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
-    <p><b>Opening this job…</b> Loading its scope, lists, proposals and calendar from the server.</p>
+    ${fileButton}
+    <p class="hint"><b>Opening this job…</b> Loading its scope, lists, proposals, photos and calendar from the server.</p>
+    ${skel("Proposals")}${skel("Pre photos")}${skel("Rough-In photos")}${skel("Materials list")}${skel("T&amp;M files")}
   </section>`;
   }
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
@@ -1378,6 +1398,52 @@ async function refreshSchedule() {
   } catch { /* keep the last calendar view */ }
 }
 
+/** Turn the one-call /api/jobs/detail answer into the job screen's state. */
+function applyJobDetail(jobId, data) {
+  const lists = data.lists || {};
+  const proposals = data.proposals || {};
+  const listsFailure = lists.error ? String(lists.error) : "";
+  const filesFailure = proposals.error ? String(proposals.error) : "";
+  jobDetail = { jobId, lists: lists.lists || [], files: proposals.files || [], tmFiles: proposals.tmFiles || [], note: "", proposalReason: filesFailure || proposals.reason || "", listsFailed: !!listsFailure, photos: data.photos || {}, timing: data.timing || null };
+  jobDetail.note = jobDetailNote({ lists: listsFailure, files: filesFailure });
+  const scope = data.scope && data.scope.scope;
+  if (scope && scope.tasks && scope.tasks.length) {
+    scopeView = { jobId: scope.jobId || jobId, address: scope.address, tasks: scope.tasks };
+    scopeMessage = "Matched " + scope.address + ".";
+  } else {
+    scopeView = null;
+    scopeMessage = data.scope && data.scope.error ? "Could not check this job's scope (" + data.scope.error + "). Tap the job again to retry." : "No bid scope for this job.";
+  }
+  if (data.schedule) {
+    scheduleView = {
+      matched: data.schedule.matched || [],
+      flagged: data.schedule.flagged || [],
+      reason: data.schedule.ok === false ? (data.schedule.reason || "") : ""
+    };
+  }
+}
+
+/** One server call for the whole job screen. Returns "detail", "legacy" (server before 1.10.3), or "failed". */
+async function loadJobScreen(jobId) {
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    jobDetail = { jobId, lists: [], files: [], note: "Connect the server to see this job's lists on every phone.", proposalReason: "", listsFailed: false };
+    return "failed";
+  }
+  let remote;
+  try { remote = await callBackend("/api/jobs/detail", { jobId }); }
+  catch {
+    jobDetail = { jobId, lists: [], files: [], note: "The server did not answer. Tap the job again to retry.", proposalReason: "", listsFailed: true };
+    return "failed";
+  }
+  if (remote.signedOut) return "failed";
+  const data = remote.data || {};
+  if (data.ok === true) { applyJobDetail(jobId, data); return "detail"; }
+  if (data.error === "not-found") return "legacy";
+  jobDetail = { jobId, lists: [], files: [], note: "Could not open this job (" + (data.error || serverFailure(remote) || "no answer") + "). Tap the job again to retry.", proposalReason: "", listsFailed: true };
+  return "failed";
+}
+
 async function loadJobDetail(jobId) {
   jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false };
   const config = readDeviceConfig(localStorage);
@@ -1455,6 +1521,10 @@ async function findScopeByJob(jobId) {
 }
 
 function scrollToJobDetail() {
+  if (openJobId) {
+    try { window.scrollTo(0, 0); } catch { /* ignore */ }
+    return;
+  }
   const card = $("job_detail_card");
   if (card && typeof card.scrollIntoView === "function") {
     try { card.scrollIntoView({ block: "start", behavior: "smooth" }); } catch { card.scrollIntoView(); }
@@ -1496,15 +1566,57 @@ async function uploadJobStagePhotos(fileList) {
   draw(); show("scope");
 }
 
+function rememberJobList(jobId) {
+  const groups = [];
+  document.querySelectorAll("#scope_jobs details[open]").forEach((node) => {
+    const name = node.getAttribute("data-group");
+    if (name) groups.push(name);
+  });
+  jobReturn = { groups, scrollY: window.scrollY || 0, jobId };
+}
+
+/** Close the job screen and put the list back the way it was. fromHistory: the phone's back button already moved history. */
+function closeJobScreen(fromHistory) {
+  if (!openJobId) return;
+  if (!fromHistory && jobHistoryPushed && history.state && history.state.jobView) {
+    history.back();
+    return;
+  }
+  jobHistoryPushed = false;
+  scopeSeq += 1;
+  openJobId = "";
+  jobDetail = null;
+  scopeView = null;
+  scopeMessage = "";
+  draw();
+  show("scope");
+  const y = jobReturn.scrollY || 0;
+  setTimeout(() => { try { window.scrollTo(0, y); } catch { /* ignore */ } }, 0);
+}
+
+if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  window.addEventListener("popstate", () => {
+    if (openJobId) closeJobScreen(true);
+  });
+}
+
 async function pickScopeJob(jobId) {
+  if (!openJobId) rememberJobList(jobId);
+  else jobReturn.jobId = jobId;
   openJobId = jobId;
   scopeView = null;
   scopeMessage = "Opening this job…";
   jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true };
   const mine = ++scopeSeq;
+  if (!jobHistoryPushed) {
+    try { history.pushState({ jobView: jobId }, ""); jobHistoryPushed = true; } catch { jobHistoryPushed = false; }
+  }
   try {
     draw(); show("scope"); scrollToJobDetail();
-    await loadScope({ jobId }, mine);
+    const how = await loadJobScreen(jobId);
+    if (mine !== scopeSeq) return;
+    if (how === "legacy") await loadScope({ jobId }, mine);
+    else { draw(); show("scope"); }
   } catch (err) {
     if (mine !== scopeSeq) return;
     scopeMessage = "Could not open this job: " + ((err && err.message) || "unexpected error") + ".";

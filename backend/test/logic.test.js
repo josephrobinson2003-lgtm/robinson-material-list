@@ -1188,3 +1188,204 @@ test("the proposal list still carries webUrl so older phones keep working", () =
   assert.equal(res.files[0].webUrl, "https://onedrive.live.com?cid=1&id=2");
 });
 
+
+test("file failures carry a step code, are logged without secrets, and the log is owner-only", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const owner = logic.assignEmployeeRole(ada.directory, "Ada", "owner").directory;
+  const withBea = logic.addEmployeeRecord(owner, "Bea", "bea-token-12345678").directory;
+  const P = "Desktop/Robinson Electrical/Accounting/.Proposals";
+  const logged = [];
+  const make = (content, info) => {
+    const deps = memoryDeps({ employees: withBea, graph: true });
+    deps.graphItemInfo = info || (() => fileItem(P, "Robinson_Electrical_Proposal_312_Viewpoint_Ln.pdf", { id: "2B5D0A87E3E9B891!s2f1eb4c202e94fa9bcfad6ef84b712ce", downloadUrl: "https://my.microsoftpersonalcontent.com/x?tempauth=SECRET" }));
+    deps.graphItemContent = content;
+    deps.logFileFailure = (entry) => logged.push(entry);
+    deps.readFileFailures = () => logged.slice();
+    return deps;
+  };
+  const call = (deps, token) => logic.handleRequest({ method: "POST", path: "/api/jobs/proposal-file", token: token || "ada-token-12345678", body: { id: "2B5D0A87E3E9B891!s2f1eb4c202e94fa9bcfad6ef84b712ce" } }, deps);
+
+  let seenInfo = null;
+  const ok = call(make((id, info) => { seenInfo = info; return { contentBase64: "JVBERi0=" }; }));
+  assert.equal(ok.status, 200);
+  assert.equal(seenInfo.parentPath.includes(".Proposals"), true);
+  assert.equal(JSON.stringify(ok).includes("tempauth"), false);
+
+  const failed = call(make(() => { throw new Error("download-401,content-401"); }));
+  assert.equal(failed.status, 502);
+  assert.equal(failed.error, "file-unavailable");
+  assert.equal(failed.code, "download-401,content-401");
+  const leaky = call(make(() => { throw new Error("Exception: Request failed for https://my.microsoftpersonalcontent.com/x?tempauth=SECRET returned code 401"); }));
+  assert.equal(leaky.code, "exception");
+  const infoFail = call(make(() => ({ contentBase64: "x" }), () => { throw new Error("info-401"); }));
+  assert.equal(infoFail.code, "info-401");
+  const empty = call(make(() => ({ contentBase64: "" })));
+  assert.equal(empty.code, "content-empty");
+  assert.equal(logged.length, 4);
+  assert.equal(JSON.stringify(logged.map((row) => row.stage)), JSON.stringify(["content", "content", "info", "content"]));
+  assert.equal(JSON.stringify(logged).includes("SECRET"), false);
+  assert.equal(JSON.stringify(logged).includes("https://"), false);
+  assert.equal(logged[0].item.length, 10);
+
+  const log = logic.handleRequest({ method: "POST", path: "/api/debug/file-log", token: "ada-token-12345678", body: {} }, make(() => ({})));
+  assert.equal(log.status, 200);
+  assert.equal(log.failures.length, 4);
+  const crewLog = logic.handleRequest({ method: "POST", path: "/api/debug/file-log", token: "bea-token-12345678", body: {} }, make(() => ({})));
+  assert.equal(crewLog.status, 403);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/debug/file-log", token: "", body: {} }, make(() => ({}))).status, 401);
+  assert.equal(logic.safeFailureCode("Error: download-403"), "download-403");
+  assert.equal(logic.safeFailureCode("https://x"), "exception");
+});
+
+test("the job screen reads every folder in one parallel round and answers in one call", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const jobs = [{ jobId: "job_rush", address: "1201 Rushmore, Sikeston, MO 63801", client: "BluSky Restoration", status: "active" }];
+  const paths = logic.jobDetailPrefetchPaths(jobs[0], ["BluSky", "MAI Flips"]);
+  const root = "Desktop/Robinson Electrical/Jobs/BluSky";
+  for (const want of [root, root + "/Completed", root + "/1201 Rushmore, Sikeston", root + "/1201 Rushmore, Sikeston/T&M", root + "/Completed/1201 Rushmore, Sikeston/T&M", root + "/1201 Rushmore, Sikeston/Photos/Pre", root + "/1201 Rushmore, Sikeston/Photos/Finished"]) {
+    assert.ok(paths.includes(want), want);
+  }
+  assert.equal(paths.some((p) => /accounting|payroll|invoice/i.test(p)), false);
+  assert.equal(new Set(paths).size, paths.length);
+  for (const p of paths) assert.equal(logic.assertPhotoListPath(p).ok, true, p);
+
+  const deps = memoryDeps({ employees: ada.directory, graph: true });
+  deps.listJobs = () => jobs;
+  deps.listContractorFolders = () => ({ ok: true, names: ["BluSky", "MAI Flips"] });
+  deps.data.materials = [{ listId: "L1", jobId: "job_rush", listKind: "materials", savedAt: "2026-12-01T00:00:00Z", itemsJson: JSON.stringify([{ name: "Box", qty: 2, unit: "ea" }]) }];
+  let manyCalls = 0;
+  const listing = {};
+  listing[root] = [{ id: "f1", name: "1201 Rushmore, Sikeston", folder: true }];
+  listing[root + "/1201 Rushmore, Sikeston"] = [{ id: "2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713", name: "PN0226.pdf", webUrl: "https://onedrive.live.com/x" }, { id: "d1", name: "Photos", folder: true }];
+  listing[root + "/1201 Rushmore, Sikeston/T&M"] = [{ id: "t1", name: "2026-12-12-TM1.txt" }];
+  listing[root + "/1201 Rushmore, Sikeston/Photos/Pre"] = [{ id: "p1", name: "pre1.jpg" }, { id: "p2", name: "pre2.jpg" }];
+  deps.graphListMany = (list) => {
+    manyCalls += 1;
+    const out = {};
+    list.forEach((p) => { out[p] = listing[p] || []; });
+    return out;
+  };
+  const serial = [];
+  deps.graphList = (p) => { serial.push(p); return listing[p] || []; };
+  deps.listJobFolderFiles = (list) => { serial.push("files:" + list.join("|")); return { ok: true, files: [] }; };
+  let proposalReads = 0;
+  deps.listProposalFiles = () => { proposalReads += 1; return { ok: true, files: [] }; };
+  let jobReads = 0;
+  const baseJobs = deps.listJobs;
+  deps.listJobs = () => { jobReads += 1; return baseJobs(); };
+  deps.listJobEvents = () => ({ ok: true, events: [] });
+  const res = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "ada-token-12345678", body: { jobId: "job_rush" } }, deps);
+  assert.equal(res.status, 200);
+  assert.equal(res.ok, true);
+  assert.equal(manyCalls, 1);
+  assert.equal(serial.length, 0, serial.join(" ; "));
+  assert.equal(proposalReads, 1);
+  assert.ok(jobReads <= 2, "jobs sheet read " + jobReads + " times");
+  assert.equal(res.proposals.files.length, 1);
+  assert.equal(res.proposals.files[0].name, "PN0226.pdf");
+  assert.equal(res.proposals.files[0].id, "2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713");
+  assert.equal(res.proposals.tmFiles[0].name, "2026-12-12-TM1.txt");
+  assert.equal(JSON.stringify(res.photos.pre.map((p) => p.name)), JSON.stringify(["pre1.jpg", "pre2.jpg"]));
+  assert.equal(res.photos.finished.length, 0);
+  assert.equal(res.lists.lists.length, 1);
+  assert.equal(res.schedule.ok, true);
+  assert.equal(res.job.client, "BluSky Restoration");
+  assert.equal(typeof res.timing.total, "number");
+
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "ada-token-12345678", body: { jobId: "nope" } }, deps).status, 404);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "ada-token-12345678", body: {} }, deps).status, 400);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "bad-token-123456", body: { jobId: "job_rush" } }, deps).status, 401);
+  const off = memoryDeps({ employees: ada.directory });
+  off.listJobs = () => jobs;
+  const offline = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "ada-token-12345678", body: { jobId: "job_rush", withSchedule: false } }, off);
+  assert.equal(offline.status, 200);
+  assert.equal(offline.photoReason, "not-connected");
+  assert.equal(offline.schedule, null);
+});
+
+function loadGraph(fetchImpl, fetchAllImpl) {
+  const logicCode = readFileSync(new URL("../apps-script/Logic.js", import.meta.url), "utf8");
+  const graphCode = readFileSync(new URL("../apps-script/Graph.js", import.meta.url), "utf8");
+  const context = {
+    UrlFetchApp: { fetch: fetchImpl, fetchAll: fetchAllImpl || ((reqs) => reqs.map((r) => fetchImpl(r.url, r))) },
+    Utilities: { base64Encode: (bytes) => Buffer.from(bytes).toString("base64") }
+  };
+  vm.createContext(context);
+  vm.runInContext(logicCode, context);
+  vm.runInContext(graphCode, context);
+  vm.runInContext("microsoftService_ = function () { return { getAccessToken: function () { return 'FAKE-TOKEN'; } }; };", context);
+  return context;
+}
+
+function fakeResponse(code, body, headers) {
+  return {
+    getResponseCode: () => code,
+    getContent: () => Array.from(Buffer.from(body || "")),
+    getContentText: () => String(body || ""),
+    getAllHeaders: () => headers || {}
+  };
+}
+
+test("file bytes come from the download link without Joe's token, then /content without following the redirect", () => {
+  const calls = [];
+  let g = loadGraph((url, opts) => {
+    calls.push({ url, auth: !!(opts && opts.headers && opts.headers.Authorization), follow: opts && opts.followRedirects });
+    if (url.startsWith("https://my.microsoftpersonalcontent.com/")) return fakeResponse(200, "%PDF-1.4");
+    return fakeResponse(500, "");
+  });
+  const got = g.graphItemContent_("2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713", { downloadUrl: "https://my.microsoftpersonalcontent.com/personal/x/_layouts/15/download.aspx?UniqueId=1&tempauth=T" });
+  assert.equal(Buffer.from(got.contentBase64, "base64").toString(), "%PDF-1.4");
+  assert.equal(got.via, "download");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].auth, false);
+
+  calls.length = 0;
+  g = loadGraph((url, opts) => {
+    calls.push({ url, auth: !!(opts && opts.headers && opts.headers.Authorization), follow: opts && opts.followRedirects });
+    if (url.includes("download.aspx")) return fakeResponse(403, "");
+    if (url.endsWith("/content")) return fakeResponse(302, "", { Location: "https://my.microsoftpersonalcontent.com/redirected" });
+    if (url === "https://my.microsoftpersonalcontent.com/redirected") return fakeResponse(200, "%PDF-1.7");
+    return fakeResponse(500, "");
+  });
+  const fallback = g.graphItemContent_("ITEM123456", { downloadUrl: "https://my.microsoftpersonalcontent.com/download.aspx?x=1" });
+  assert.equal(fallback.via, "redirect");
+  assert.deepEqual(calls.map((c) => [c.auth, c.follow]), [[false, true], [true, false], [false, true]]);
+
+  g = loadGraph((url) => {
+    if (url.endsWith("/content")) return fakeResponse(401, "");
+    return fakeResponse(401, "");
+  });
+  assert.throws(() => g.graphItemContent_("ITEM123456", { downloadUrl: "https://my.microsoftpersonalcontent.com/d" }), /^Error: download-401,content-401$/);
+  assert.throws(() => g.graphItemContent_("ITEM123456", {}), /download-missing,content-401/);
+  g = loadGraph(() => { throw new Error("Address unavailable: https://secret"); });
+  assert.throws(() => g.graphItemContent_("ITEM123456", { downloadUrl: "https://x/d" }), /^Error: download-exception,content-exception$/);
+  assert.throws(() => g.graphItemContent_("../x", {}), /content-bad-id/);
+});
+
+test("item info keeps the download link for the server only, and folder listings run in parallel", () => {
+  let g = loadGraph((url) => {
+    if (url.includes("/items/")) return fakeResponse(200, JSON.stringify({ id: "A", name: "PN0226.pdf", size: 450824, file: {}, parentReference: { path: "/drive/root:/Desktop/Robinson Electrical/Jobs/BluSky/1201 Rushmore, Sikeston" }, "@microsoft.graph.downloadUrl": "https://my.microsoftpersonalcontent.com/d" }));
+    return fakeResponse(404, "");
+  });
+  const info = g.graphItemInfo_("2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713");
+  assert.equal(info.downloadUrl, "https://my.microsoftpersonalcontent.com/d");
+  assert.equal(logic.assertJobFileItem(info).ok, true);
+  g = loadGraph(() => fakeResponse(401, ""));
+  assert.throws(() => g.graphItemInfo_("ITEM123456"), /info-401/);
+  g = loadGraph(() => fakeResponse(404, ""));
+  assert.equal(g.graphItemInfo_("ITEM123456").reason, "file-not-found");
+
+  let batches = 0;
+  g = loadGraph(() => fakeResponse(500, ""), (reqs) => {
+    batches += 1;
+    return reqs.map((r) => r.url.includes("T%26M") ? fakeResponse(404, "") : (r.url.includes("Photos") ? fakeResponse(500, "") : fakeResponse(200, JSON.stringify({ value: [{ id: "1", name: "PN0226.pdf" }] }))));
+  });
+  const root = "Desktop/Robinson Electrical/Jobs/BluSky/1201 Rushmore, Sikeston";
+  const many = g.graphChildrenMany_([root, root + "/T&M", root + "/Photos/Pre", "Desktop/Robinson Electrical/Accounting/.Proposals"]);
+  assert.equal(batches, 1);
+  assert.equal(many[root][0].name, "PN0226.pdf");
+  assert.equal(many[root + "/T&M"].length, 0);
+  assert.equal(Object.prototype.hasOwnProperty.call(many, root + "/Photos/Pre"), false);
+  assert.equal(Object.keys(many).some((k) => k.includes("Accounting")), false);
+});
+

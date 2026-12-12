@@ -113,8 +113,58 @@ function graphListProposalLevel_(path, descend) {
   return { files: files, folders: folders, path: check.path };
 }
 
-/** Read the two proposal folders, plus one level of subfolders under .Proposals. Never writes. */
+/** Read proposal folders in parallel. Each entry is checked like graphListProposalLevel_. Never writes. */
+function graphListProposalLevels_(levels) {
+  var token = microsoftService_().getAccessToken();
+  var requests = [];
+  var checks = [];
+  levels.forEach(function (level) {
+    var check = level.descend ? assertProposalRead(level.path) : assertProposalChild_(level.path);
+    if (!check.ok) return;
+    var encoded = check.path.split("/").map(encodeURIComponent).join("/");
+    checks.push({ path: check.path, descend: level.descend, encoded: encoded });
+    requests.push({ url: "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children", headers: { Authorization: "Bearer " + token }, muteHttpExceptions: true });
+  });
+  var responses = requests.length ? UrlFetchApp.fetchAll(requests) : [];
+  return responses.map(function (response, index) {
+    var info = checks[index];
+    var code = response.getResponseCode();
+    if (code === 404) return { files: [], folders: [], path: info.path };
+    if (code < 200 || code >= 300) {
+      if (info.descend) throw new Error("graph-" + code);
+      return { files: [], folders: [], path: info.path };
+    }
+    var listed = JSON.parse(response.getContentText() || "{}");
+    if (listed["@odata.nextLink"]) return graphListProposalLevel_(info.path, info.descend);
+    var files = [];
+    var folders = [];
+    ((listed && listed.value) || []).forEach(function (item) {
+      if (!item) return;
+      if (item.folder) { if (info.descend && item.name) folders.push(item.name); return; }
+      files.push({ id: item.id || "", name: item.name || "", webUrl: item.webUrl || "" });
+    });
+    return { files: files, folders: folders, path: info.path };
+  });
+}
+
+/** Read the two proposal folders, plus one level of subfolders under .Proposals, in two parallel rounds. Never writes. */
 function graphListProposals_() {
+  var first = graphListProposalLevels_([{ path: PROPOSAL_FOLDERS[0], descend: true }, { path: PROPOSAL_FOLDERS[1], descend: true }]);
+  var files = [];
+  first.forEach(function (level) { files = files.concat(level.files); });
+  var subfolders = ((first[0] && first[0].folders) || []).filter(function (name) { return name !== "Job Proposals"; });
+  if (subfolders.length) {
+    try {
+      graphListProposalLevels_(subfolders.map(function (name) { return { path: PROPOSAL_FOLDERS[0] + "/" + name, descend: false }; })).forEach(function (level) {
+        files = files.concat(level.files);
+      });
+    } catch (err) { /* skip subfolders that cannot be read */ }
+  }
+  return { ok: true, files: files };
+}
+
+/** The one-at-a-time version, kept for reference and as a fallback. */
+function graphListProposalsSerial_() {
   var files = [];
   var top = graphListProposalLevel_(PROPOSAL_FOLDERS[0], true);
   files = files.concat(top.files);
@@ -130,16 +180,20 @@ function graphListProposals_() {
   return { ok: true, files: files };
 }
 
-/** Read-only: name, size, kind, and parent folder of one item. Logic.js decides whether the phone may open it. */
+/** Read-only: name, size, kind, parent folder, and the short-lived download link of one item.
+ * Logic.js decides whether the phone may open it. Errors carry a short code such as info-401, never a URL. */
 function graphItemInfo_(itemId) {
-  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("bad-path");
-  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId) + "?$select=id,name,size,file,folder,parentReference", {
-    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
-    muteHttpExceptions: true
-  });
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("info-bad-id");
+  var response;
+  try {
+    response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId), {
+      headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+      muteHttpExceptions: true
+    });
+  } catch (err) { throw new Error("info-exception"); }
   var code = response.getResponseCode();
   if (code === 404) return { ok: false, reason: "file-not-found" };
-  if (code < 200 || code >= 300) throw new Error("graph-" + code);
+  if (code < 200 || code >= 300) throw new Error("info-" + code);
   var item = JSON.parse(response.getContentText() || "{}");
   return {
     ok: true,
@@ -147,21 +201,107 @@ function graphItemInfo_(itemId) {
     name: item.name || "",
     size: item.size,
     isFile: !!item.file && !item.folder,
-    parentPath: (item.parentReference && item.parentReference.path) || ""
+    parentPath: (item.parentReference && item.parentReference.path) || "",
+    downloadUrl: item["@microsoft.graph.downloadUrl"] || ""
   };
 }
 
-/** Read-only: the bytes of one item, as base64. Call graphItemInfo_ and the path check first. */
-function graphItemContent_(itemId) {
-  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("bad-path");
-  var response = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId) + "/content", {
-    headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
-    muteHttpExceptions: true,
-    followRedirects: true
-  });
+function headerValue_(headers, name) {
+  var wanted = String(name).toLowerCase();
+  var keys = Object.keys(headers || {});
+  for (var i = 0; i < keys.length; i++) {
+    if (keys[i].toLowerCase() === wanted) {
+      var value = headers[keys[i]];
+      return Array.isArray(value) ? String(value[0] || "") : String(value || "");
+    }
+  }
+  return "";
+}
+
+function bytesOrNull_(response) {
   var code = response.getResponseCode();
-  if (code < 200 || code >= 300) throw new Error("graph-" + code);
-  return { contentBase64: Utilities.base64Encode(response.getContent()) };
+  if (code < 200 || code >= 300) return null;
+  var bytes = response.getContent();
+  return bytes && bytes.length ? bytes : null;
+}
+
+/** Read-only: the bytes of one item, as base64. Call graphItemInfo_ and the path check first.
+ * 1. The item's pre-authenticated download link, fetched with NO Authorization header.
+ * 2. Graph /content WITHOUT following the redirect, then the redirect target with no Authorization header,
+ *    so Joe's Microsoft token is never sent to the file host.
+ * On failure the error message lists each step's code, for example "download-403,content-302-nolocation". */
+function graphItemContent_(itemId, info) {
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(String(itemId || ""))) throw new Error("content-bad-id");
+  var tried = [];
+  var link = String((info && info.downloadUrl) || "");
+  if (/^https:\/\//i.test(link)) {
+    try {
+      var direct = UrlFetchApp.fetch(link, { muteHttpExceptions: true, followRedirects: true });
+      var directBytes = bytesOrNull_(direct);
+      if (directBytes) return { contentBase64: Utilities.base64Encode(directBytes), via: "download" };
+      tried.push("download-" + direct.getResponseCode());
+    } catch (err) { tried.push("download-exception"); }
+  } else {
+    tried.push("download-missing");
+  }
+  try {
+    var first = UrlFetchApp.fetch("https://graph.microsoft.com/v1.0/me/drive/items/" + encodeURIComponent(itemId) + "/content", {
+      headers: { Authorization: "Bearer " + microsoftService_().getAccessToken() },
+      muteHttpExceptions: true,
+      followRedirects: false
+    });
+    var code = first.getResponseCode();
+    if (code >= 300 && code < 400) {
+      var location = headerValue_(first.getAllHeaders(), "Location");
+      if (!/^https:\/\//i.test(location)) {
+        tried.push("content-" + code + "-nolocation");
+      } else {
+        var second = UrlFetchApp.fetch(location, { muteHttpExceptions: true, followRedirects: true });
+        var secondBytes = bytesOrNull_(second);
+        if (secondBytes) return { contentBase64: Utilities.base64Encode(secondBytes), via: "redirect" };
+        tried.push("redirect-" + second.getResponseCode());
+      }
+    } else {
+      var firstBytes = bytesOrNull_(first);
+      if (firstBytes) return { contentBase64: Utilities.base64Encode(firstBytes), via: "content" };
+      tried.push("content-" + code);
+    }
+  } catch (err) { tried.push("content-exception"); }
+  throw new Error(tried.join(","));
+}
+
+/** Read-only: list many job folders in one parallel round (UrlFetchApp.fetchAll). A missing folder lists as empty.
+ * A folder that fails is left out, so the caller falls back to reading it on its own. */
+function graphChildrenMany_(paths) {
+  var checked = [];
+  (paths || []).forEach(function (path) {
+    var check = assertJobPhotosPrefix(path);
+    if (check.ok && checked.indexOf(check.path) === -1) checked.push(check.path);
+  });
+  var out = {};
+  if (!checked.length) return out;
+  var token = microsoftService_().getAccessToken();
+  for (var start = 0; start < checked.length; start += 25) {
+    var chunk = checked.slice(start, start + 25);
+    var responses;
+    try {
+      responses = UrlFetchApp.fetchAll(chunk.map(function (path) {
+        var encoded = path.split("/").map(encodeURIComponent).join("/");
+        return {
+          url: "https://graph.microsoft.com/v1.0/me/drive/root:/" + encoded + ":/children",
+          headers: { Authorization: "Bearer " + token },
+          muteHttpExceptions: true
+        };
+      }));
+    } catch (err) { continue; }
+    responses.forEach(function (response, index) {
+      var code = response.getResponseCode();
+      if (code === 404) { out[chunk[index]] = []; return; }
+      if (code < 200 || code >= 300) return;
+      try { out[chunk[index]] = namesFromGraph_(JSON.parse(response.getContentText() || "{}")); } catch (err) { /* leave it out */ }
+    });
+  }
+  return out;
 }
 
 function photoItemParentAllowed_(parent) {

@@ -225,6 +225,11 @@ details.cat .badge.zero{background:#c9d2e0}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
+.jobscreen-bar{position:sticky;top:0;z-index:5;background:var(--bg,#f3f5f9);padding:6px 0 8px}
+.jobscreen-bar .btn{width:100%;height:48px;font-size:16px}
+.skel{height:14px;border-radius:7px;margin:8px 0;background:linear-gradient(90deg,#e6ebf2 25%,#f4f6fa 50%,#e6ebf2 75%);background-size:200% 100%;animation:skel 1.2s ease-in-out infinite}
+.skel.short{width:60%}
+@keyframes skel{0%{background-position:200% 0}100%{background-position:-200% 0}}
 .listpick.current{border-color:var(--blue);background:#eef3fb}
 .listpick .lt{display:block;font-weight:700;font-size:16px}
 .listpick .ld{display:block;color:var(--muted);font-size:13px;margin-top:2px;font-weight:500}
