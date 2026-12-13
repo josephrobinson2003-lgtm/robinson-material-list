@@ -17,6 +17,7 @@ import { flushQueue } from "./sync-queue.js";
 import { loadingHtml, safeSection } from "./loading.js";
 import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
+import { loadProposalTasks, proposalTasksHtml } from "./proposal-tasks.js";
 import { sendMany, shrinkPhoto, summarizeFailures } from "./photo-upload.js";
 import { applyResults, handOff, queueStatusText, uploaderFromCapacitor } from "./background-upload.js";
 import { filesFromPick, pickerFromCapacitor, pickProblemText } from "./photo-picker.js";
@@ -59,6 +60,10 @@ let scopeSeq = 0;
 let jobDetail = null;
 let fileOpenNote = { id: "", text: "" };
 let fileOpenBusy = "";
+/** The tasks-only proposal screen: { file, jobId, result }. Null when the job screen itself is showing. */
+let proposalView = null;
+let proposalHistoryPushed = false;
+let proposalSeq = 0;
 /** Where to return when the full-screen job view closes: open contractor groups, scroll, and the job that was open. */
 let jobReturn = { groups: [], scrollY: 0, jobId: "" };
 let jobHistoryPushed = false;
@@ -1112,6 +1117,9 @@ function drawUnsafe() {
   }));
   if ($("job_back")) $("job_back").addEventListener("click", () => closeJobScreen(false));
   root.querySelectorAll("[data-open-file]").forEach((button) => button.addEventListener("click", () => openFileFromServer(button)));
+  root.querySelectorAll("[data-open-proposal]").forEach((button) => button.addEventListener("click", () => openProposalTasks(button)));
+  if ($("proposal_back")) $("proposal_back").addEventListener("click", () => closeProposalTasks(false));
+  root.querySelectorAll("[data-proposal-retry]").forEach((button) => button.addEventListener("click", () => { fetchProposalTasks(); }));
   root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
   // Bound on the elements themselves, so a pick that finishes after a redraw still lands (a replaced input keeps its own listener).
@@ -1696,6 +1704,7 @@ function jobListHtml() {
 
 /** A tapped job gets its own screen. Back (or the phone's back button) returns to the list as it was. */
 function jobScreenHtml() {
+  if (proposalView && proposalView.jobId === openJobId) return proposalTasksHtml(proposalView, esc);
   return '<div class="jobscreen-bar"><button type="button" class="btn secondary" id="job_back" data-job-back="1">← Back to jobs</button></div>' + jobDetailHtml();
 }
 
@@ -1743,6 +1752,56 @@ function fileButtonHtml(file) {
   const busy = fileOpenBusy === file.id;
   const note = fileOpenNote.id === file.id && fileOpenNote.text ? '<p class="warn" data-file-note="' + esc(file.id) + '">' + esc(fileOpenNote.text) + "</p>" : "";
   return '<div class="actions"><button type="button" class="btn secondary" data-open-file="' + esc(file.id) + '" data-open-name="' + esc(file.name) + '"' + (busy ? " disabled" : "") + ">" + (busy ? loadingHtml({ inline: true, size: 24, label: "" }) + "Opening… " : "Open ") + esc(file.name) + "</button></div>" + note;
+}
+
+/** A proposal opens as its task list. There is no button that opens the priced document. */
+function proposalButtonHtml(file) {
+  if (!file || !file.id) return "<p>" + esc((file && file.name) || "") + "</p>";
+  return '<div class="actions"><button type="button" class="btn secondary" data-open-proposal="' + esc(file.id) + '" data-open-name="' + esc(file.name) + '">View tasks: ' + esc(file.name) + "</button></div>";
+}
+
+function openProposalTasks(button) {
+  const id = button.getAttribute("data-open-proposal") || "";
+  if (!id || !openJobId) return;
+  const name = button.getAttribute("data-open-name") || "Proposal";
+  proposalView = { file: { id, name }, jobId: openJobId, result: null };
+  if (!proposalHistoryPushed) {
+    try { history.pushState({ proposalView: id }, ""); proposalHistoryPushed = true; } catch { proposalHistoryPushed = false; }
+  }
+  draw();
+  try { window.scrollTo(0, 0); } catch { /* ignore */ }
+  fetchProposalTasks();
+}
+
+async function fetchProposalTasks() {
+  const view = proposalView;
+  if (!view) return;
+  const mine = ++proposalSeq;
+  if (view.result) { view.result = null; draw(); }
+  const job = (jobs.jobs || []).find((item) => item.jobId === view.jobId);
+  let result;
+  try {
+    result = await loadProposalTasks({ callBackend }, view.file, view.jobId, (job && job.address) || (scopeView && scopeView.address) || "");
+  } catch {
+    result = { ok: false, retry: true, message: "Could not load the task list. Try again." };
+  }
+  if (mine !== proposalSeq || proposalView !== view) return;
+  if (result.signedOut) return;
+  view.result = result;
+  draw();
+}
+
+function closeProposalTasks(fromHistory) {
+  if (!proposalView) return;
+  if (!fromHistory && proposalHistoryPushed && history.state && history.state.proposalView) {
+    history.back();
+    return;
+  }
+  proposalHistoryPushed = false;
+  proposalSeq += 1;
+  proposalView = null;
+  draw();
+  try { window.scrollTo(0, 0); } catch { /* ignore */ }
 }
 
 async function openFileFromServer(button) {
@@ -1796,7 +1855,7 @@ function jobDetailHtml() {
     : (proposalFailed
       ? "<p>Proposal lookup failed (" + esc(jobDetail.proposalReason) + "). Tap the job again to retry.</p>"
       : (files.length
-        ? files.map((file) => fileButtonHtml(file)).join("")
+        ? files.map((file) => proposalButtonHtml(file)).join("")
         : "<p>No proposal was found for this job.</p>"));
   const tmFiles = (jobDetail && jobDetail.tmFiles) || [];
   const tmFileNote = tmFiles.length
@@ -2359,6 +2418,8 @@ function closeJobScreen(fromHistory) {
     return;
   }
   jobHistoryPushed = false;
+  proposalView = null;
+  proposalHistoryPushed = false;
   scopeSeq += 1;
   openJobId = "";
   jobDetail = null;
@@ -2373,11 +2434,13 @@ function closeJobScreen(fromHistory) {
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
   window.addEventListener("popstate", () => {
     if (photoViewer && photoViewer.isOpen()) { photoViewer.close(true); return; }
+    if (proposalView) { closeProposalTasks(true); return; }
     if (openJobId) closeJobScreen(true);
   });
 }
 
 async function pickScopeJob(jobId) {
+  proposalView = null;
   if (!openJobId) rememberJobList(jobId);
   else jobReturn.jobId = jobId;
   openJobId = jobId;

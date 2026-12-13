@@ -154,9 +154,9 @@ maybe("the job screen renders the proposal button from the one-call detail answe
   const text = screen.textContent;
   assert.equal(text.includes("Could not open this job"), false, text.slice(0, 300));
   assert.equal(text.includes("addEventListener"), false);
-  const proposal = screen.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]');
-  assert.ok(proposal, "PN0226.pdf has an Open button");
-  assert.match(proposal.textContent, /Open PN0226\.pdf/);
+  const proposal = screen.querySelector('[data-open-proposal="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]');
+  assert.ok(proposal, "PN0226.pdf has a View tasks button");
+  assert.match(proposal.textContent, /View tasks: PN0226\.pdf/);
   assert.ok(screen.querySelector('[data-open-file="t1"]'), "the T&M file has an Open button");
   assert.match(text, /Pre photos \(1\)/);
   assert.match(text, /Box/);
@@ -181,7 +181,7 @@ maybe("the fallback path (server without /api/jobs/detail) also shows the propos
   const screen = w.document.getElementById("job_detail_card");
   assert.ok(screen);
   assert.equal(screen.textContent.includes("Could not open this job"), false, screen.textContent.slice(0, 300));
-  assert.ok(screen.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "fallback shows PN0226.pdf");
+  assert.ok(screen.querySelector('[data-open-proposal="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "fallback shows PN0226.pdf");
   assert.ok(calls.includes("/api/jobs/proposals"));
 });
 
@@ -280,7 +280,7 @@ maybe("a saved job screen opens at once with Updating..., and an unchanged answe
   const { w, calls } = await boot(baseRoutes({ "/api/jobs/detail": async () => { await gate; return detailResponse(); } }), seed);
   await openJob(w);
   const card = w.document.getElementById("job_detail_card");
-  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "PN0226.pdf is there before the server answers");
+  assert.ok(card.querySelector('[data-open-proposal="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "PN0226.pdf is there before the server answers");
   assert.equal(card.querySelector(".loading"), null);
   assert.equal(card.querySelectorAll("[data-updating]").length, 1);
   assert.match(card.textContent, /Updating…/);
@@ -305,7 +305,7 @@ maybe("a changed answer replaces the saved screen, and the new copy is saved", a
   release();
   await settle();
   card = w.document.getElementById("job_detail_card");
-  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the new answer shows the proposal");
+  assert.ok(card.querySelector('[data-open-proposal="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the new answer shows the proposal");
   assert.equal(card.querySelectorAll("[data-updating]").length, 0);
   const saved = cacheAt(w.localStorage).getDetail("job_rush");
   assert.equal(saved.data.proposals.files.length, 1);
@@ -331,7 +331,7 @@ maybe("if the refresh fails the saved copy stays on screen with a note", async (
   const { w } = await boot(baseRoutes({ "/api/jobs/detail": () => ({ status: 500, error: "server-error" }) }), seed);
   await openJob(w);
   const card = w.document.getElementById("job_detail_card");
-  assert.ok(card.querySelector('[data-open-file="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the proposal button is still there");
+  assert.ok(card.querySelector('[data-open-proposal="2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713"]'), "the proposal button is still there");
   assert.match(card.textContent, /Could not refresh/);
   assert.equal(card.querySelectorAll("[data-updating]").length, 0);
 });
@@ -1085,3 +1085,89 @@ maybe("on the phone, Choose photos opens the 200-photo picker and all 200 go to 
     dropNative();
   }
 });
+
+// ---- 1.10.13: proposals show their tasks only ----
+const PROPOSAL_ID = "2B5D0A87E3E9B891!s5a0fef6822cd417992dcd12b0f0c8713";
+const TASK_ANSWER = {
+  status: 200, ok: true, name: "PN0226.pdf", number: "PN0226", title: "", address: "", jobAddress: "1201 Rushmore, Sikeston, MO 63801", cache: "miss",
+  tasks: [
+    { n: 1, title: "", text: "Wire, supply, and install -7- Additional 5in Halo can lights with white LED trims." },
+    { n: 2, title: "Under cabinet lighting", text: "Wire, supply, and install 12v LED under cabinet lighting in the kitchen." },
+    { n: 3, title: "", text: "Wire for a second washer and 240v dryer in the basement." }
+  ]
+};
+
+maybe("tapping a proposal shows its numbered tasks, with no price and no way to the priced file", async () => {
+  const taskBodies = [];
+  const { w, calls } = await boot(baseRoutes({
+    "/api/jobs/detail": () => detailResponse(),
+    "/api/jobs/proposal-tasks": (body) => { taskBodies.push(body); return TASK_ANSWER; },
+    "/api/jobs/proposal-file": () => ({ status: 200, ok: true, name: "PN0226.pdf", mimeType: "application/pdf", contentBase64: "JVBERi0=" })
+  }));
+  await openJob(w);
+  w.document.querySelector('[data-open-proposal="' + PROPOSAL_ID + '"]').click();
+  await settle();
+  const card = w.document.getElementById("proposal_tasks_card");
+  assert.ok(card, "the tasks screen is drawn");
+  assert.equal(w.document.getElementById("job_detail_card"), null, "the job screen is replaced, not stacked");
+  const text = card.textContent;
+  assert.match(text, /Proposal PN0226/);
+  assert.match(text, /1201 Rushmore, Sikeston, MO 63801/);
+  assert.match(text, /1\. Wire, supply, and install -7- Additional 5in Halo/);
+  assert.match(text, /2\. Under cabinet lighting/);
+  assert.match(text, /Wire for a second washer and 240v dryer in the basement\./);
+  assert.match(text, /Tasks only\. No prices\./);
+  assert.equal(/\$|dollar|\d\/100/i.test(text), false);
+  assert.equal(card.querySelectorAll("li.proposal-task").length, 3);
+  assert.equal(card.querySelectorAll("a, iframe, [data-open-file]").length, 0);
+  assert.equal(taskBodies.length, 1);
+  assert.equal(taskBodies[0].id, PROPOSAL_ID);
+  assert.equal(taskBodies[0].jobId, "job_rush");
+  assert.equal(calls.includes("/api/jobs/proposal-file"), false, "the priced file is never requested");
+  // Back returns to the job screen with the proposal button still there.
+  w.document.getElementById("proposal_back").click();
+  await settle();
+  assert.equal(w.document.getElementById("proposal_tasks_card"), null);
+  assert.ok(w.document.querySelector('#job_detail_card [data-open-proposal="' + PROPOSAL_ID + '"]'));
+});
+
+maybe("a proposal that cannot be read cleanly says so, and an old server never falls back to the PDF", async () => {
+  let mode = "unavailable";
+  const { w, calls } = await boot(baseRoutes({
+    "/api/jobs/detail": () => detailResponse(),
+    "/api/jobs/proposal-tasks": () => (mode === "unavailable"
+      ? { status: 200, ok: false, reason: "not-available", number: "PN0226", jobAddress: "" }
+      : { status: 404, error: "not-found" }),
+    "/api/jobs/proposal-file": () => ({ status: 200, ok: true, name: "PN0226.pdf", mimeType: "application/pdf", contentBase64: "JVBERi0=" })
+  }));
+  await openJob(w);
+  w.document.querySelector('[data-open-proposal="' + PROPOSAL_ID + '"]').click();
+  await settle();
+  assert.equal(w.document.querySelector("[data-proposal-message]").textContent, "Task list not available for this proposal");
+  assert.match(w.document.getElementById("proposal_tasks_card").textContent, /Proposal PN0226/);
+  w.document.getElementById("proposal_back").click();
+  await settle();
+  mode = "old";
+  w.document.querySelector('[data-open-proposal="' + PROPOSAL_ID + '"]').click();
+  await settle();
+  assert.match(w.document.querySelector("[data-proposal-message]").textContent, /^Task list not available for this proposal\. The server update is not installed yet\. Tell Joe\.$/);
+  assert.equal(calls.includes("/api/jobs/proposal-file"), false);
+});
+
+maybe("a dropped connection offers Try again, and the second try shows the tasks", async () => {
+  let tries = 0;
+  const { w } = await boot(baseRoutes({
+    "/api/jobs/detail": () => detailResponse(),
+    "/api/jobs/proposal-tasks": () => { tries += 1; return tries === 1 ? { status: 502, error: "file-unavailable", code: "content-500" } : TASK_ANSWER; }
+  }));
+  await openJob(w);
+  w.document.querySelector('[data-open-proposal="' + PROPOSAL_ID + '"]').click();
+  await settle();
+  const retry = w.document.querySelector("[data-proposal-retry]");
+  assert.ok(retry, "Try again is offered");
+  retry.click();
+  await settle();
+  assert.equal(w.document.querySelectorAll("li.proposal-task").length, 3);
+  assert.equal(tries, 2);
+});
+
