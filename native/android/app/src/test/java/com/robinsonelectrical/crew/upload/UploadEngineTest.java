@@ -139,4 +139,14 @@ public class UploadEngineTest {
         assertTrue(page.worthRetrying());
         assertTrue(page.reason().contains("non-json"));
     }
+
+    @Test public void twoHundredPhotosAllSendWithAtMostThreeAtATime() throws Exception {
+        Fake f = new Fake().add(200, "/r");
+        UploadEngine.Result r = f.run();
+        assertEquals(UploadEngine.Outcome.DONE, r.outcome);
+        assertEquals(200, f.sent.size());
+        assertEquals(0, f.queue.size());
+        assertTrue(f.maxInFlight.get() <= 3);
+        assertEquals("end /r#0", f.order.get(1));
+    }
 }

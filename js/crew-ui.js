@@ -19,6 +19,7 @@ import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
 import { sendMany, shrinkPhoto, summarizeFailures } from "./photo-upload.js";
 import { applyResults, handOff, queueStatusText, uploaderFromCapacitor } from "./background-upload.js";
+import { filesFromPick, pickerFromCapacitor, pickProblemText } from "./photo-picker.js";
 import { THUMB_BATCH, chunkIds, createPhotoViewer, dataUrl, describeRemote, photoSectionHtml, tileInnerHtml } from "./photo-view.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
@@ -1674,7 +1675,7 @@ function photoStageHtml() {
   })).join("");
   const chosenStage = jobPhotoStage || (STAGES[0] && STAGES[0].id) || "";
   const unsent = openJobId ? (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded").length : 0;
-  return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '"' + (stage.id === chosenStage ? " selected" : "") + ">" + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">' + (unsent ? "Retry " + unsent + " not uploaded" : "Upload chosen photos") + '</button></div><p class="hint">Pick the stage, tap Choose photos, and the photos upload as soon as you tap Done.</p><div id="job_photo_status" role="status" aria-live="polite">' + jobPhotoStatusHtml() + "</div>";
+  return blocks + '<div class="fields"><div class="full"><label class="f" for="job_photo_stage">Add photos to this job</label><select class="t" id="job_photo_stage">' + STAGES.map((stage) => '<option value="' + stage.id + '"' + (stage.id === chosenStage ? " selected" : "") + ">" + esc(stage.label) + "</option>").join("") + '</select></div></div><div class="actions"><label class="btn secondary attach" for="job_photo_files">Choose photos</label><input class="filepick" id="job_photo_files" type="file" accept="image/*" multiple><button type="button" class="btn" id="job_photo_upload">' + (unsent ? "Retry " + unsent + " not uploaded" : "Upload chosen photos") + '</button></div><p class="hint">Pick the stage, tap Choose photos (up to 200 at once), and the photos upload as soon as you tap Done.</p><div id="job_photo_status" role="status" aria-live="polite">' + jobPhotoStatusHtml() + "</div>";
 }
 
 /** The jobs list: contractors, the bid finder, the calendar, and Joe's editor. */
@@ -2107,6 +2108,8 @@ function jobPhotoStatusHtml() {
 
 /** Show a line under the photo picker right away, without redrawing the whole screen. */
 function setJobPhotoStatus(text, kind) {
+  // A note about photos left out of the last pick rides along with the final result line.
+  if (lastPickNote && kind !== "busy") { text = (text || "") + lastPickNote; lastPickNote = ""; }
   jobPhotoStatus = { text: text || "", kind: kind || "" };
   const node = $("job_photo_status");
   if (node) node.innerHTML = jobPhotoStatusHtml();
@@ -2135,6 +2138,50 @@ async function sendJobPhoto(photo) {
   if (result.ok) return "";
   const why = photoReasonText(result.reason);
   return result.detail && (result.reason === "send-failed" || result.reason === "not-acknowledged") ? result.detail : why;
+}
+
+// ---- 1.10.12: up to 200 photos per pick on the phone ----
+let nativePickerCache;
+let nativePickOpen = false;
+let lastPickNote = "";
+
+function nativePicker() {
+  if (nativePickerCache === undefined) {
+    try { nativePickerCache = pickerFromCapacitor(globalThis.Capacitor); } catch { nativePickerCache = null; }
+  }
+  return nativePickerCache;
+}
+
+async function chooseJobPhotosNative() {
+  const picker = nativePicker();
+  if (!picker || nativePickOpen) return;
+  nativePickOpen = true;
+  try {
+    setJobPhotoStatus("Choose up to 200 photos, then tap Done (or Open).", "busy");
+    const result = await picker.pick();
+    if (!result || result.cancelled) { setJobPhotoStatus("No photos were chosen.", "warn"); return; }
+    const pick = await filesFromPick(result, globalThis.Capacitor);
+    lastPickNote = pickProblemText(pick);
+    try { if (typeof picker.clear === "function") picker.clear(); } catch { /* the copies are cleaned up later */ }
+    if (!pick.files.length) { setJobPhotoStatus("No photos could be read from that choice." + lastPickNote, "warn"); return; }
+    const stage = jobPhotoStage || ($("job_photo_stage") && $("job_photo_stage").value) || "";
+    await uploadJobStagePhotos(pick.files, stage);
+  } catch (err) {
+    setJobPhotoStatus("Could not open the photo picker: " + String((err && err.message) || err).slice(0, 60), "warn");
+  } finally {
+    nativePickOpen = false;
+  }
+}
+
+if (typeof document !== "undefined") {
+  // Runs before the label opens the web view's own picker, which stops at 100 pictures.
+  document.addEventListener("click", (event) => {
+    const label = event.target && event.target.closest && event.target.closest('label[for="job_photo_files"]');
+    if (!label || !nativePicker()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    chooseJobPhotosNative();
+  }, true);
 }
 
 function onJobPhotosPicked(input) {

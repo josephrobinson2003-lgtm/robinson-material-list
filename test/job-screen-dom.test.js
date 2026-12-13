@@ -1048,3 +1048,40 @@ maybe("background failures show the reason and Retry queues only those photos ag
     await settle(2200);
   } finally { dropNative(); }
 });
+
+// ---- 1.10.12: 200 photos at once ----
+maybe("on the phone, Choose photos opens the 200-photo picker and all 200 go to the background queue", async () => {
+  const up = fakeUploader();
+  const rows = Array.from({ length: 200 }, (_, i) => ({ name: "BIG_" + i + ".jpg", path: "/cache/picked/" + i + ".jpg", type: "image/jpeg" }));
+  const picker = { picks: 0, async pick() { this.picks += 1; return { files: rows, chosen: 200, skipped: 0, failed: 0 }; }, async clear() {} };
+  globalThis.Capacitor = { isNativePlatform: () => true, convertFileSrc: (p) => "https://localhost/_capacitor_file_" + p, Plugins: { RobinsonUploader: up, RobinsonPhotoPicker: picker } };
+  const realFetch = globalThis.fetch;
+  try {
+    const { w, calls } = await boot(baseRoutes(Object.assign({ "/api/jobs/detail": () => detailResponse() }, uploadRoute(UPLOAD_OK))));
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes("/_capacitor_file_/cache/picked/")) {
+        const i = Number(String(url).split("/").pop().split(".")[0]);
+        return { ok: true, blob: async () => new Blob([new Uint8Array([0xff, 0xd8, 0xff, i & 255, (i >> 8) & 255, 7, 7, 7, 0xff, 0xd9])]) };
+      }
+      return realFetch(url, init);
+    };
+    await openJob(w);
+    chooseStage(w, "rough-in");
+    const label = w.document.querySelector('label[for="job_photo_files"]');
+    const click = new w.MouseEvent("click", { bubbles: true, cancelable: true });
+    label.dispatchEvent(click);
+    assert.equal(click.defaultPrevented, true, "the web view's own picker (100 max) was not opened");
+    assert.equal(await waitFor(() => up.log.enqueued.length === 200, 120000), true, "queued " + up.log.enqueued.length + ": " + statusText(w));
+    assert.equal(picker.picks, 1);
+    assert.equal(uploadCalls(calls).length, 0);
+    assert.equal(new Set(up.log.enqueued.map((e) => e.photoId)).size, 200, "200 different photos");
+    assert.match(statusText(w), /Uploading in the background: 0 of 200 photos sent/);
+    up.finishAll(true);
+    resume(w);
+    assert.equal(await waitFor(() => /200 of 200 photos sent\./.test(statusText(w)), 20000), true, statusText(w));
+    await settle(2200);
+  } finally {
+    globalThis.fetch = realFetch;
+    dropNative();
+  }
+});
