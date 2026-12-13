@@ -1119,8 +1119,11 @@ test("the phone may open proposals and job files, and nothing else in OneDrive",
 test("the file route needs the employee token, checks the folder first, and returns base64 with a name and type", () => {
   const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
   const P = "Desktop/Robinson Electrical/Accounting/.Proposals";
+  const TM = "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville/T&M";
   const items = {
-    GOOD12345: fileItem(P, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", { id: "GOOD12345" }),
+    GOOD12345: fileItem(TM, "2026-12-12-TM1.txt", { id: "GOOD12345" }),
+    PROP12345: fileItem(P, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", { id: "PROP12345" }),
+    JOBPDF123: fileItem("Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville", "Proposal.pdf", { id: "JOBPDF123" }),
     PHOTO1234: fileItem("Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville/Photos/Pre-Job", "a.pdf", { id: "PHOTO1234" }),
     BILL12345: fileItem("Desktop/Robinson Electrical/Accounting/Invoices/Active Invoices", "JR1.pdf", { id: "BILL12345" }),
     BIG123456: fileItem(P, "big.pdf", { id: "BIG123456", size: 20 * 1024 * 1024 })
@@ -1138,8 +1141,8 @@ test("the file route needs the employee token, checks the folder first, and retu
   const good = call(deps, { id: "GOOD12345" });
   assert.equal(good.status, 200);
   assert.equal(good.ok, true);
-  assert.equal(good.name, "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf");
-  assert.equal(good.mimeType, "application/pdf");
+  assert.equal(good.name, "2026-12-12-TM1.txt");
+  assert.equal(good.mimeType, "text/plain");
   assert.equal(good.contentBase64, "JVBERi0xLjQK");
   assert.deepEqual(deps.contentCalls, ["GOOD12345"]);
 
@@ -1148,6 +1151,20 @@ test("the file route needs the employee token, checks the folder first, and retu
   const unauth = make();
   call(unauth, { id: "GOOD12345" }, "wrong-token-123456");
   assert.deepEqual(unauth.contentCalls, []);
+
+  // The priced proposal never reaches the phone, for any role: the file is not even downloaded.
+  const owner = logic.assignEmployeeRole(ada.directory, "Ada", "owner").directory;
+  for (const directory of [ada.directory, owner]) {
+    const proposalDeps = make();
+    proposalDeps.employees = () => directory;
+    for (const id of ["PROP12345", "JOBPDF123"]) {
+      const res = call(proposalDeps, { id });
+      assert.equal(res.status, 403);
+      assert.equal(res.error, "tasks-only");
+      assert.equal(res.contentBase64, undefined);
+    }
+    assert.deepEqual(proposalDeps.contentCalls, []);
+  }
 
   const refused = make();
   assert.equal(call(refused, { id: "PHOTO1234" }).status, 403);
@@ -1178,14 +1195,16 @@ test("the file route needs the employee token, checks the folder first, and retu
   }
 });
 
-test("the proposal list still carries webUrl so older phones keep working", () => {
+test("the proposal list carries no link to the priced document", () => {
   const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
   const deps = memoryDeps({ employees: ada.directory });
   deps.listJobs = () => [{ jobId: "job_brook", address: "125 Brookfield Blvd, Wentzville, MO 63385", client: "BluSky Restoration", status: "active" }];
   deps.listProposalFiles = () => ({ ok: true, files: [{ id: "GOOD12345", name: "Robinson_Electrical_Proposal_125_Brookfield_Blvd.pdf", webUrl: "https://onedrive.live.com?cid=1&id=2" }] });
   const res = logic.handleRequest({ method: "POST", path: "/api/jobs/proposals", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
   assert.equal(res.files[0].id, "GOOD12345");
-  assert.equal(res.files[0].webUrl, "https://onedrive.live.com?cid=1&id=2");
+  assert.equal(res.files[0].webUrl, "");
+  assert.equal(res.tasksOnly, true);
+  assert.equal(JSON.stringify(res).includes("onedrive.live.com"), false);
 });
 
 
@@ -1197,7 +1216,7 @@ test("file failures carry a step code, are logged without secrets, and the log i
   const logged = [];
   const make = (content, info) => {
     const deps = memoryDeps({ employees: withBea, graph: true });
-    deps.graphItemInfo = info || (() => fileItem(P, "Robinson_Electrical_Proposal_312_Viewpoint_Ln.pdf", { id: "2B5D0A87E3E9B891!s2f1eb4c202e94fa9bcfad6ef84b712ce", downloadUrl: "https://my.microsoftpersonalcontent.com/x?tempauth=SECRET" }));
+    deps.graphItemInfo = info || (() => fileItem("Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville/T&M", "2026-12-12-TM1.txt", { id: "2B5D0A87E3E9B891!s2f1eb4c202e94fa9bcfad6ef84b712ce", downloadUrl: "https://my.microsoftpersonalcontent.com/x?tempauth=SECRET" }));
     deps.graphItemContent = content;
     deps.logFileFailure = (entry) => logged.push(entry);
     deps.readFileFailures = () => logged.slice();
@@ -1208,7 +1227,7 @@ test("file failures carry a step code, are logged without secrets, and the log i
   let seenInfo = null;
   const ok = call(make((id, info) => { seenInfo = info; return { contentBase64: "JVBERi0=" }; }));
   assert.equal(ok.status, 200);
-  assert.equal(seenInfo.parentPath.includes(".Proposals"), true);
+  assert.equal(seenInfo.parentPath.includes("T%26M"), true);
   assert.equal(JSON.stringify(ok).includes("tempauth"), false);
 
   const failed = call(make(() => { throw new Error("download-401,content-401"); }));

@@ -1258,7 +1258,7 @@ function assertJobFileItem(info) {
   if (inTm && ext !== "txt") return { ok: false, reason: "unsupported-file" };
   var size = Number(info.size);
   if (isFinite(size) && size > JOB_FILE_MAX_BYTES) return { ok: false, reason: "file-too-large" };
-  return { ok: true, name: name.value, mimeType: mime, size: isFinite(size) ? size : 0 };
+  return { ok: true, name: name.value, mimeType: mime, size: isFinite(size) ? size : 0, tm: inTm, ext: ext };
 }
 
 function assertProposalRead(path) {
@@ -1795,7 +1795,7 @@ function bumpJobsEpoch(deps) {
 }
 
 function jobDetailCacheKey_(cache, jobId, withSchedule) {
-  return "jd5:" + jobsEpoch_(cache) + ":" + String(jobId).slice(0, 80) + (withSchedule ? ":s" : ":n");
+  return "jd6:" + jobsEpoch_(cache) + ":" + String(jobId).slice(0, 80) + (withSchedule ? ":s" : ":n");
 }
 
 /** An upload, a list save, or a T&M save for one job: drop only that job's cached screen. */
@@ -1907,6 +1907,98 @@ function jobDetailRequest(req, deps, jobs) {
     timing.cache = "miss-not-stored";
   }
   return detail;
+}
+
+/* ---- Proposal task lists: tasks and their descriptions only, never a price. ---- */
+var PROPOSAL_TASKS_CACHE_SECONDS = 6 * 60 * 60;
+var PROPOSAL_TASKS_LEAK_ = /\$|dollar|\d\s*\/\s*100\b|\b\d{1,3},\d{3}\.\d{2}\b|\b\d+\.00\b|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[\s-]+thousand\b/i;
+
+function proposalTasksUnavailable_(name, number, jobAddress, why) {
+  return { status: 200, ok: false, reason: "not-available", why: why || "", name: String(name || ""), number: String(number || ""), jobAddress: String(jobAddress || "") };
+}
+
+/** Only these fields leave the server, each as plain text. Anything that looks like money voids the whole answer. */
+function publicProposalTasks_(parsed, name, jobAddress) {
+  if (!parsed || parsed.ok !== true || !parsed.tasks || !parsed.tasks.length) return null;
+  var tasks = [];
+  for (var i = 0; i < parsed.tasks.length && i < 60; i++) {
+    var item = parsed.tasks[i] || {};
+    var title = String(item.title || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    var text = String(item.text || "").replace(/\s+/g, " ").trim().slice(0, 3000);
+    if (!title && !text) continue;
+    tasks.push({ n: tasks.length + 1, title: title, text: text });
+  }
+  if (!tasks.length) return null;
+  var out = {
+    name: String(name || ""),
+    number: String(parsed.number || "").slice(0, 20),
+    title: String(parsed.title || "").slice(0, 200),
+    address: String(parsed.address || "").slice(0, 200),
+    jobAddress: String(jobAddress || ""),
+    tasks: tasks
+  };
+  if (PROPOSAL_TASKS_LEAK_.test(JSON.stringify({ n: out.number, t: out.title, a: out.address, k: out.tasks }))) return null;
+  return out;
+}
+
+function proposalTasksRequest_(req, deps, employee, jobs) {
+  var itemId = String((req.body && req.body.id) || (req.query && req.query.id) || "");
+  if (!/^[A-Za-z0-9!_-]{6,100}$/.test(itemId)) return { status: 400, error: "bad-id" };
+  if (!deps.graphItemInfo || !deps.graphItemContent || (deps.graphConfigured && !deps.graphConfigured())) return { status: 503, error: "not-connected" };
+  var wantedJob = String((req.body && req.body.jobId) || "");
+  var jobAddress = "";
+  for (var j = 0; j < (jobs || []).length; j++) if (jobs[j] && wantedJob && jobs[j].jobId === wantedJob) jobAddress = String(jobs[j].address || "");
+  var fail = function (stage, code, status, error) {
+    var entry = { at: new Date().toISOString(), stage: "tasks-" + stage, code: safeFailureCode(code), item: itemId.slice(-10), employeeId: String(employee.employeeId || "") };
+    if (deps.logFileFailure) { try { deps.logFileFailure(entry); } catch (logErr) { /* logging never blocks the answer */ } }
+    return { status: status || 502, error: error || "file-unavailable", code: entry.code };
+  };
+  var info;
+  try { info = deps.graphItemInfo(itemId); }
+  catch (err) { return fail("info", (err && err.message) || "info-exception"); }
+  var check = assertJobFileItem(info);
+  if (!check.ok) {
+    var checkStatus = check.reason === "file-not-found" ? 404 : (check.reason === "file-too-large" ? 413 : 403);
+    return fail("check", check.reason, checkStatus, check.reason);
+  }
+  var numberFromName = (/\b(JR\d{4,6}|PN\d{3,5})\b/i.exec(check.name) || [""])[0].toUpperCase();
+  if (check.tm || check.ext !== "pdf" || !deps.parseProposalTasks) return proposalTasksUnavailable_(check.name, numberFromName, jobAddress, check.tm ? "tm-file" : "not-a-pdf");
+  var cache = cacheOf_(deps);
+  var key = "pt1:" + itemId + ":" + String(info.lastModified || "").slice(0, 40) + ":" + String(info.size || "");
+  if (cache) {
+    try {
+      var hit = bigCacheGet(cache, key);
+      if (hit) {
+        var stored = JSON.parse(hit.text);
+        if (stored && stored.ok === true && stored.tasks) {
+          var again = publicProposalTasks_({ ok: true, number: stored.number, title: stored.title, address: stored.address, tasks: stored.tasks }, check.name, jobAddress);
+          if (again) return Object.assign({ status: 200, ok: true, cache: "hit" }, again);
+        } else if (stored && stored.ok === false) {
+          return proposalTasksUnavailable_(check.name, numberFromName, jobAddress, "cached-" + String(stored.why || "").slice(0, 30));
+        }
+      }
+    } catch (err) { /* parse it fresh */ }
+  }
+  var body;
+  try { body = deps.graphItemContent(itemId, info); }
+  catch (err) { return fail("content", (err && err.message) || "content-exception"); }
+  var base64 = String((body && body.contentBase64) || "");
+  if (!base64) return fail("content", "content-empty");
+  if (base64.length > Math.ceil(JOB_FILE_MAX_BYTES * 4 / 3) + 8) return fail("content", "too-large-after-download", 413, "file-too-large");
+  var parsed;
+  try { parsed = deps.parseProposalTasks(base64, check.name); }
+  catch (err) { parsed = { ok: false, reason: "parse-exception" }; }
+  var pub = publicProposalTasks_(parsed, check.name, jobAddress);
+  if (!pub) {
+    var why = safeFailureCode((parsed && parsed.reason) || "not-clean");
+    if (cache) { try { bigCachePut(cache, key, asciiJson_({ ok: false, why: why }), PROPOSAL_TASKS_CACHE_SECONDS); } catch (err) { /* uncached */ } }
+    return proposalTasksUnavailable_(check.name, (parsed && parsed.number) || numberFromName, jobAddress, why);
+  }
+  if (cache) {
+    try { bigCachePut(cache, key, asciiJson_({ ok: true, number: pub.number, title: pub.title, address: pub.address, tasks: pub.tasks }), PROPOSAL_TASKS_CACHE_SECONDS); }
+    catch (err) { /* uncached */ }
+  }
+  return Object.assign({ status: 200, ok: true, cache: "miss" }, pub);
 }
 
 function handleRequest(req, deps) {
@@ -2349,6 +2441,8 @@ function handleJobsRoute(req, deps, employee, path) {
       var checkStatus = fileCheck.reason === "file-not-found" ? 404 : (fileCheck.reason === "file-too-large" ? 413 : 403);
       return fileFail("check", fileCheck.reason, checkStatus, fileCheck.reason);
     }
+    // Proposals show their task list only (/api/jobs/proposal-tasks). The priced PDF is never sent to the app, for any role.
+    if (!fileCheck.tm) return fileFail("check", "tasks-only", 403, "tasks-only");
     var fileBody;
     try { fileBody = deps.graphItemContent(fileItemId, fileInfo); }
     catch (err) { return fileFail("content", (err && err.message) || "content-exception"); }
@@ -2357,6 +2451,7 @@ function handleJobsRoute(req, deps, employee, path) {
     if (fileBase64.length > Math.ceil(JOB_FILE_MAX_BYTES * 4 / 3) + 8) return fileFail("content", "too-large-after-download", 413, "file-too-large");
     return { status: 200, ok: true, id: fileItemId, name: fileCheck.name, mimeType: fileCheck.mimeType, size: fileCheck.size, contentBase64: fileBase64 };
   }
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposal-tasks") return proposalTasksRequest_(req, deps, employee, jobs);
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/proposals") {
     var proposalJob = String((req.body && req.body.jobId) || "");
     if (!proposalJob) return { status: 400, error: "job-required" };
@@ -2388,15 +2483,18 @@ function handleJobsRoute(req, deps, employee, path) {
     var tmFiles = files.filter(function (file) { return file && file.tm; }).map(function (file) {
       return { name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") };
     });
+    // The app shows tasks only, so a proposal never carries a link to the priced document.
+    proposalFiles = proposalFiles.map(function (file) { return Object.assign({}, file, { webUrl: "" }); });
     var matched = matchProposalsToJobs(proposalFiles, jobs);
     if (deps.logProposals && (matched.unmatched.length || matched.ambiguous.length)) deps.logProposals(matched);
     var attached = (matched.byJob[proposalJob] || []).slice();
     proposalFiles.forEach(function (file) {
       if (!file.inJobFolder) return;
       if (attached.some(function (row) { return row.name === file.name; })) return;
-      attached.push({ name: String(file.name), webUrl: String(file.webUrl || ""), id: String(file.id || "") });
+      attached.push({ name: String(file.name), webUrl: "", id: String(file.id || "") });
     });
-    return { status: 200, files: attached, tmFiles: tmFiles, reason: attached.length ? "" : "none" };
+    attached = attached.map(function (file) { return Object.assign({}, file, { webUrl: "" }); });
+    return { status: 200, files: attached, tmFiles: tmFiles, tasksOnly: true, reason: attached.length ? "" : "none" };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs/schedule") {
     if (!deps.listJobEvents) return { status: 200, ok: false, reason: "calendar-not-configured", matched: [], flagged: [] };

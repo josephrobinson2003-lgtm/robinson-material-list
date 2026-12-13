@@ -234,6 +234,7 @@ function liveDeps() {
     graphGet: function (photoId, size) { return graphPhoto_(photoId, size); },
     graphItemInfo: function (itemId) { return graphItemInfo_(itemId); },
     graphItemContent: function (itemId, info) { return graphItemContent_(itemId, info); },
+    parseProposalTasks: function (base64, name) { return proposalTasksFromPdf_(new Uint8Array(Utilities.base64Decode(base64)), name); },
     graphPhotoInfos: function (ids, size) { return graphPhotoInfos_(ids, size); },
     graphFetchBytes: function (urls) { return graphFetchBytes_(urls); },
     graphListMany: function (paths) {

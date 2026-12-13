@@ -202,6 +202,7 @@ function graphItemInfo_(itemId) {
     size: item.size,
     isFile: !!item.file && !item.folder,
     parentPath: (item.parentReference && item.parentReference.path) || "",
+    lastModified: item.lastModifiedDateTime || "",
     downloadUrl: item["@microsoft.graph.downloadUrl"] || ""
   };
 }
