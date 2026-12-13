@@ -18,6 +18,7 @@ import { loadingHtml, safeSection } from "./loading.js";
 import { createJobCache, createPrefetcher, signatureOf } from "./job-cache.js";
 import { openJobFile } from "./file-viewer.js";
 import { sendMany, shrinkPhoto, summarizeFailures } from "./photo-upload.js";
+import { applyResults, handOff, queueStatusText, uploaderFromCapacitor } from "./background-upload.js";
 import { THUMB_BATCH, chunkIds, createPhotoViewer, dataUrl, describeRemote, photoSectionHtml, tileInnerHtml } from "./photo-view.js";
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
@@ -209,6 +210,7 @@ export async function startCrewApp() {
     openHolidayPreview();
   });
   guardStep("materials", () => wireMaterials());
+  guardStep("background uploads", () => { syncUploaderAuth(); pollNative(true).catch((err) => reportError("uploader", err)); });
   window.RobinsonBackend = {
     submitMaterial(list) {
       const config = readDeviceConfig(localStorage);
@@ -641,6 +643,7 @@ async function rejectToken(path) {
   try { jobCache().dropUser(); } catch { /* nothing saved */ }
   try { localStorage.setItem("re_last_signout", JSON.stringify({ at: new Date().toISOString(), path: String(path || "") })); } catch { /* diagnostics only */ }
   clearDeviceToken(localStorage);
+  syncUploaderAuth();
   state = forgetEmployeeSession(state);
   serverHealthy = false;
   signedOutMessage = "Signed out. The server no longer accepts this phone's token. Open Timecards, tap Server, and paste a new token.";
@@ -1068,6 +1071,7 @@ function drawUnsafe() {
     const saved = saveDeviceConfig(localStorage, { url: $("cfg_url").value.trim(), token: $("cfg_token").value.trim() });
     timeMessage = saved.ok ? "Server setup saved on this phone." : "Enter the https web app address and the token from Joe.";
     if (saved.ok) {
+      syncUploaderAuth();
       try {
         const health = await postBackend(readDeviceConfig(localStorage), "/api/health", {});
         serverHealthy = !!(health.ok && health.data && health.data.ok === true);
@@ -1281,16 +1285,8 @@ function photoTransport() {
   return {
     configured: true,
     async send({ photo }) {
-      const stored = await blobStore.get(photo.photoId);
-      if (!stored) return { acknowledged: false, error: "the photo is no longer stored on this phone" };
-      let bytes = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
-      // Photos saved by older versions (or before shrinking worked) are full size: shrink them before sending.
-      if (bytes.length > 1500000) {
-        try {
-          const small = await shrinkPhoto(new Blob([bytes], { type: "image/jpeg" }), bytes);
-          if (small.shrunk) { bytes = small.bytes; blobStore.put(photo.photoId, small.bytes).catch(() => {}); }
-        } catch { /* send the original */ }
-      }
+      const bytes = await storedUploadBytes(photo);
+      if (!bytes) return { acknowledged: false, error: "the photo is no longer stored on this phone" };
       const route = "/api/job-photos/contractors/" + encodeURIComponent(photo.contractor)
         + "/jobs/" + encodeURIComponent(photo.jobLabel)
         + "/stages/" + encodeURIComponent(photo.stage);
@@ -1311,6 +1307,136 @@ function photoTransport() {
       return { acknowledged: false, error: describeRemote(remote, "photo uploads") };
     }
   };
+}
+
+/** The saved bytes for one photo, shrunk first if an older version kept it full size. Null when it is gone. */
+async function storedUploadBytes(photo) {
+  const stored = await blobStore.get(photo.photoId);
+  if (!stored) return null;
+  let bytes = stored instanceof Uint8Array ? stored : new Uint8Array(stored);
+  // Photos saved by older versions (or before shrinking worked) are full size: shrink them before sending.
+  if (bytes.length > 1500000) {
+    try {
+      const small = await shrinkPhoto(new Blob([bytes], { type: "image/jpeg" }), bytes);
+      if (small.shrunk) { bytes = small.bytes; blobStore.put(photo.photoId, small.bytes).catch(() => {}); }
+    } catch { /* send the original */ }
+  }
+  return bytes;
+}
+
+// ---- 1.10.11: background uploads on Android (keep going after the app is closed) ----
+let nativeUploaderCache;
+let nativePollTimer = 0;
+let nativePolling = false;
+let nativeSentSinceOpen = 0;
+let nativeFailures = [];
+
+function nativeUploader() {
+  if (nativeUploaderCache === undefined) {
+    try { nativeUploaderCache = uploaderFromCapacitor(globalThis.Capacitor); } catch { nativeUploaderCache = null; }
+  }
+  return nativeUploaderCache;
+}
+
+/** The background uploader keeps its own copy of the server address and token, so it can send while the app is closed. */
+function syncUploaderAuth() {
+  const up = nativeUploader();
+  if (!up || typeof up.configure !== "function") return Promise.resolve();
+  const config = readDeviceConfig(localStorage);
+  return Promise.resolve().then(() => up.configure({ url: config.url || "", token: config.configured ? config.token : "" })).catch((err) => reportError("uploader-auth", err));
+}
+
+async function askNotificationsOnce() {
+  const up = nativeUploader();
+  if (!up || typeof up.requestNotifications !== "function") return;
+  try {
+    if (localStorage.getItem("re_notif_asked")) return;
+    localStorage.setItem("re_notif_asked", "1");
+    await up.requestNotifications();
+  } catch { /* uploads work without the notification */ }
+}
+
+async function nativePayload(photo) {
+  const bytes = await storedUploadBytes(photo);
+  if (!bytes) return { fail: "the photo is no longer stored on this phone" };
+  return { contentBase64: bytesToBase64(bytes), dateStamp: photoDateStamp(photo), uniqueId: String(photo.photoId).slice(-8) };
+}
+
+/** Hand photos already saved on this phone to the background uploader and start it. */
+async function queueToNative(photos, earlierProblems) {
+  const up = nativeUploader();
+  nativeFailures = (earlierProblems || []).slice();
+  await askNotificationsOnce();
+  await syncUploaderAuth();
+  const total = photos.length;
+  setJobPhotoStatus("Handing " + total + " photo" + (total === 1 ? "" : "s") + " to the background uploader…", "busy");
+  const handed = await handOff(up, photos, nativePayload);
+  const failedIds = new Map(handed.failed.map((row) => [row.photo.photoId, row.reason]));
+  const ids = new Set(photos.map((photo) => photo.photoId));
+  state.photos = state.photos.map((photo) => {
+    if (!ids.has(photo.photoId) || photo.status === "uploaded") return photo;
+    if (failedIds.has(photo.photoId)) return { ...photo, status: "failed", lastError: failedIds.get(photo.photoId) };
+    return { ...photo, status: "pending-upload", lastError: "" };
+  });
+  handed.failed.forEach((row) => nativeFailures.push({ name: row.photo.fileName || row.photo.photoId, reason: row.reason }));
+  try { await persist(); } catch { /* kept in memory */ }
+  try { await up.start(); } catch (err) { reportError("uploader-start", err); }
+  await pollNative(true);
+  return handed;
+}
+
+function stopNativePoll() {
+  if (nativePollTimer) clearTimeout(nativePollTimer);
+  nativePollTimer = 0;
+}
+
+function scheduleNativePoll() {
+  if (nativePollTimer) return;
+  nativePollTimer = setTimeout(() => {
+    nativePollTimer = 0;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    pollNative().catch(() => {});
+  }, 2000);
+}
+
+/** Read the background queue: mark finished photos, show progress, and keep watching while photos are waiting. */
+async function pollNative(force) {
+  const up = nativeUploader();
+  if (!up || typeof up.status !== "function") return null;
+  if (nativePolling && !force) return null;
+  nativePolling = true;
+  let status = null;
+  try { status = await up.status(); } catch { status = null; } finally { nativePolling = false; }
+  if (!status) return null;
+  const results = Array.isArray(status.results) ? status.results : [];
+  if (results.length) {
+    const applied = applyResults(state.photos, results);
+    state.photos = applied.photos;
+    nativeSentSinceOpen += applied.sent;
+    applied.failed.forEach((row) => nativeFailures.push(row));
+    try { await persist(); } catch { /* kept in memory */ }
+    try { await up.ackResults({ photoIds: applied.acked }); } catch { /* read again next time */ }
+  }
+  const queued = Number(status.queued) || 0;
+  const line = queueStatusText(status);
+  if (line && openJobId) {
+    const extra = nativeFailures.length ? " Not uploaded: " + summarizeFailures(nativeFailures) + "." : "";
+    setJobPhotoStatus(line.text + extra, nativeFailures.length && line.kind === "ok" ? "warn" : line.kind);
+  }
+  if (queued && status.state !== "running" && status.state !== "signed-out" && status.work !== "running" && status.work !== "enqueued") {
+    try { await up.start(); } catch { /* the next look starts it */ }
+  }
+  if (queued) scheduleNativePoll();
+  else {
+    stopNativePoll();
+    if (nativeSentSinceOpen && openJobId) {
+      nativeSentSinceOpen = 0;
+      invalidateJob(openJobId);
+      try { await reloadJobDetail(openJobId); } catch { /* next open refreshes */ }
+      draw(); show("scope");
+    }
+  }
+  return status;
 }
 
 async function refreshServerHealth() {
@@ -1846,6 +1972,10 @@ async function loadJobScreen(jobId, options) {
   let remote;
   try { remote = await fetchJobDetail(jobId); }
   catch {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    try { remote = await fetchJobDetail(jobId); } catch { remote = null; }
+  }
+  if (!remote) {
     jobDetail = { jobId, lists: [], files: [], note: "The server did not answer. Tap the job again to retry.", proposalReason: "", listsFailed: true };
     return "failed";
   }
@@ -2057,6 +2187,27 @@ async function uploadJobStagePhotos(fileList, stageId) {
     if (!item.prep) { prepChain = prepChain.then(() => doPrepare(item)); item.prep = prepChain; }
     return item.prep;
   };
+  if (nativeUploader()) {
+    try {
+      const ready = [];
+      for (let i = 0; i < items.length; i += 1) {
+        setJobPhotoStatus("Saving photos on this phone: " + (i + 1) + " of " + items.length + "…", "busy");
+        const prep = await prepare(items[i]);
+        if (prep.fail) problems.push({ name: items[i].name, reason: prep.fail });
+        else if (prep.alreadyUploaded) skipped += 1;
+        else ready.push(prep.photo);
+      }
+      try { await persist(); } catch { /* kept in memory */ }
+      if (ready.length) await queueToNative(ready, problems);
+      else setJobPhotoStatus((skipped ? skipped + " already uploaded earlier. " : "") + (problems.length ? "Not uploaded: " + summarizeFailures(problems) + "." : "Nothing new to upload."), problems.length ? "warn" : "ok");
+      if (ready.length && !readDeviceConfig(localStorage).configured) setJobPhotoStatus("Saved on this phone, but this phone is signed out of the server. Open Timecards, tap Server, paste the token and Save; the photos then upload by themselves.", "warn");
+    } catch (err) {
+      setJobPhotoStatus("Could not start the upload: " + ((err && err.message) || "unexpected error") + ". The photos are saved on this phone; tap Retry.", "warn");
+    } finally {
+      jobPhotoBusy = false;
+    }
+    return;
+  }
   try {
     sendResult = await sendMany(items, async (item) => {
       const prep = await prepare(item);
@@ -2104,6 +2255,16 @@ async function retryJobPhotos() {
   const waitingPhotos = (state.photos || []).filter((photo) => photo.jobId === openJobId && photo.status !== "uploaded");
   if (!waitingPhotos.length) { setJobPhotoStatus("No photos are waiting. Tap Choose photos to add some; they upload as soon as you tap Done.", "warn"); return; }
   if (jobPhotoBusy) { setJobPhotoStatus("Still uploading the last photos.", "warn"); return; }
+  if (nativeUploader()) {
+    jobPhotoBusy = true;
+    try {
+      await queueToNative(waitingPhotos, []);
+      if (!readDeviceConfig(localStorage).configured) setJobPhotoStatus("The " + waitingPhotos.length + " photo" + (waitingPhotos.length === 1 ? " is" : "s are") + " queued, but this phone is signed out of the server. Open Timecards, tap Server, paste the token and Save; they then upload by themselves.", "warn");
+    } catch (err) {
+      setJobPhotoStatus("Could not start the upload: " + ((err && err.message) || "unexpected error") + ". Tap Retry again.", "warn");
+    } finally { jobPhotoBusy = false; }
+    return;
+  }
   if (!readDeviceConfig(localStorage).configured) {
     setJobPhotoStatus("Nothing was sent: this phone is signed out of the server. The " + waitingPhotos.length + " photo" + (waitingPhotos.length === 1 ? " is" : "s are") + " safe on this phone. Open Timecards, tap Server, paste the token and Save, then come back and tap Retry.", "warn");
     return;
@@ -2686,6 +2847,8 @@ if (typeof document !== "undefined") {
     document.documentElement.classList.toggle("holiday-paused", document.visibilityState !== "visible");
     // A launch-time health check that failed (no signal, server waking) must not stick for the whole session.
     if (document.visibilityState === "visible" && (!serverHealthy || !photosConnected)) refreshServerHealth().catch(() => {});
+    // Photos may have finished in the background while the app was away.
+    if (document.visibilityState === "visible") pollNative().catch(() => {});
   });
   window.addEventListener("online", () => { if (!serverHealthy || !photosConnected) refreshServerHealth().catch(() => {}); });
   document.addEventListener("click", (event) => {

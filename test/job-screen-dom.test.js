@@ -960,3 +960,91 @@ maybe("an upload the server refuses while the token still works says so and Retr
   w.document.getElementById("job_photo_upload").click();
   assert.equal(await waitFor(() => /1 of 1 uploaded/.test(statusText(w))), true, statusText(w));
 });
+
+
+// ---- 1.10.11: background uploads through the Android queue ----
+function fakeUploader() {
+  const queue = new Map();
+  const results = [];
+  let state = "idle";
+  let batch = { total: 0, sent: 0, failed: 0 };
+  const log = { enqueued: [], starts: 0, configs: [], notif: 0 };
+  return {
+    log, queue, results,
+    async configure(c) { log.configs.push(c); },
+    async enqueue(item) {
+      if (results.find((r) => r.photoId === item.photoId && r.ok)) return { result: "already-uploaded" };
+      if (queue.has(item.photoId)) return { result: "already-queued" };
+      if (queue.size === 0) batch = { total: 0, sent: 0, failed: 0 };
+      queue.set(item.photoId, item); batch.total += 1; log.enqueued.push(item);
+      return { result: "queued" };
+    },
+    async start() { log.starts += 1; state = "running"; },
+    async status() { return { state, lastError: "", queued: queue.size, batchTotal: batch.total, batchSent: batch.sent, batchFailed: batch.failed, results: results.slice(), work: state === "running" ? "running" : "finished" }; },
+    async ackResults({ photoIds }) { for (const id of photoIds) { const i = results.findIndex((r) => r.photoId === id); if (i !== -1) results.splice(i, 1); } },
+    async requestNotifications() { log.notif += 1; return { state: "granted" }; },
+    finishAll(ok) {
+      for (const [id] of queue) {
+        results.push({ photoId: id, ok, remoteItemId: ok ? "item-" + id : "", uploadedAt: ok ? "2026-12-12T19:00:00Z" : "", error: ok ? "" : "unmatched-contractor" });
+        if (ok) batch.sent += 1; else batch.failed += 1;
+      }
+      queue.clear();
+      state = "idle";
+    }
+  };
+}
+async function bootNative(routes) {
+  const up = fakeUploader();
+  globalThis.Capacitor = { isNativePlatform: () => true, Plugins: { RobinsonUploader: up } };
+  const booted = await boot(routes);
+  return Object.assign(booted, { up });
+}
+function dropNative() { delete globalThis.Capacitor; }
+function resume(w) { w.document.dispatchEvent(new w.Event("visibilitychange")); }
+
+maybe("on the phone, picked photos go to the background uploader instead of being sent by the app", async () => {
+  try {
+    const { w, calls, up } = await bootNative(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
+    assert.ok(up.log.configs.some((c) => c.token === TOKEN && /^https:/.test(c.url)), "the uploader got the server address and token");
+    await openJob(w);
+    chooseStage(w, "rough-in");
+    choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 3));
+    assert.equal(await waitFor(() => up.log.enqueued.length === 3 && /Uploading in the background: 0 of 3 photos sent/.test(statusText(w))), true, statusText(w));
+    assert.match(statusText(w), /You can close the app/);
+    assert.equal(uploadCalls(calls).length, 0, "the app itself sent nothing");
+    assert.equal(up.log.notif, 1, "asked once to show the progress notification");
+    const first = up.log.enqueued[0];
+    assert.match(first.route, /^\/api\/job-photos\/contractors\/[^/]+\/jobs\/[^/]+\/stages\/rough-in$/);
+    assert.ok(first.contentBase64 && first.uniqueId && first.photoId);
+    assert.ok(up.log.starts >= 1);
+    up.finishAll(true);
+    resume(w);
+    assert.equal(await waitFor(() => /3 of 3 photos sent\./.test(statusText(w))), true, statusText(w));
+    assert.equal(up.results.length, 0, "finished results were acknowledged");
+    w.document.getElementById("job_photo_upload").click();
+    assert.equal(await waitFor(() => /No photos are waiting/.test(statusText(w))), true, statusText(w));
+    assert.equal(up.log.enqueued.length, 3, "nothing uploaded is queued again");
+  } finally { dropNative(); }
+});
+
+maybe("background failures show the reason and Retry queues only those photos again, once", async () => {
+  try {
+    const { w, up } = await bootNative(baseRoutes({ "/api/jobs/detail": () => detailResponse() }));
+    await openJob(w);
+    chooseStage(w, "rough-in");
+    choosePhotos(w, w.document.getElementById("job_photo_files"), pickPhotos(w, 2));
+    assert.equal(await waitFor(() => up.log.enqueued.length === 2), true);
+    up.finishAll(false);
+    resume(w);
+    assert.equal(await waitFor(() => /Not uploaded: .*unmatched-contractor/.test(statusText(w))), true, statusText(w));
+    w.document.getElementById("job_photo_upload").click();
+    assert.equal(await waitFor(() => up.log.enqueued.length === 4), true, "the two failed photos were queued again");
+    w.document.getElementById("job_photo_upload").click();
+    await settle();
+    assert.equal(up.log.enqueued.length, 4, "tapping Retry again does not queue duplicates");
+    up.finishAll(true);
+    resume(w);
+    assert.equal(await waitFor(() => /2 of 2 photos sent/.test(statusText(w))), true, statusText(w));
+    await settle(2200);
+  } finally { dropNative(); }
+});

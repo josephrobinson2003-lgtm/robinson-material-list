@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(FileOpenerPlugin.class);
+        registerPlugin(BackgroundUploadPlugin.class);
         super.onCreate(savedInstanceState);
         // The job screen adds a history entry. The phone's back button steps back through it
         // (closing the job screen) before it leaves the app.

@@ -38,13 +38,25 @@ export async function postBackend(config, path, body, fetchImpl) {
   if (!config || !config.configured) return { ok: false, reason: "not-configured" };
   const fetchFn = fetchImpl || globalThis.fetch;
   if (typeof fetchFn !== "function") return { ok: false, reason: "not-configured" };
-  const response = await fetchFn(config.url + "?path=" + encodeURIComponent(path), {
-    method: "POST",
-    headers: { "content-type": "text/plain;charset=utf-8" },
-    body: JSON.stringify(Object.assign({ path, token: config.token }, body || {}))
-  });
+  // A request that hangs (weak signal, the phone parked the app) ends with a clear "timed out" instead of waiting forever.
+  const timeoutMs = String(path).indexOf("/api/job-photos/") === 0 ? 150000 : 60000;
+  const controller = typeof AbortController === "function" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  let response;
   let data = {};
-  try { data = await response.json(); } catch { data = {}; }
+  try {
+    response = await fetchFn(config.url + "?path=" + encodeURIComponent(path), Object.assign({
+      method: "POST",
+      headers: { "content-type": "text/plain;charset=utf-8" },
+      body: JSON.stringify(Object.assign({ path, token: config.token }, body || {}))
+    }, controller ? { signal: controller.signal } : {}));
+    try { data = await response.json(); } catch { data = {}; }
+  } catch (err) {
+    if (err && err.name === "AbortError") throw new Error("timed out after " + Math.round(timeoutMs / 1000) + " s");
+    throw err;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
   const acknowledged = !!(data && (data.acknowledged === true || data.ok === true));
   return { ok: response.ok && !data.error, acknowledged, status: data.status || response.status, data };
 }
