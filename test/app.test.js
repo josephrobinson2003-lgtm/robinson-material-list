@@ -322,7 +322,8 @@ test("employees cannot read each other or the owner rollup", () => {
 });
 
 test("catalog keeps old ids and adds only the distinct write-ins", () => {
-  const ids = [...html.matchAll(/(?:ea|item)\("([^"]+)", "([^"]+)"/g)].map((match) => match[1] + "|" + match[2]);
+  const catalog = JSON.parse(readFileSync(new URL("../catalog.json", import.meta.url), "utf8"));
+  const ids = catalog.menus.flatMap((menu) => menu.items.map((item) => item.id + "|" + item.name));
   const added = [
     "qty_stack_its_cable_stackers|Stack-Its (cable stackers)",
     "qty_5in_halo_cut_in_remodel_can|5in Halo Cut-In / Remodel Can",
@@ -342,7 +343,8 @@ test("catalog keeps old ids and adds only the distinct write-ins", () => {
   for (const kept of ["qty_5in_halo_can_light|5in Halo Can Light", "qty_5_6in_halo_can_trim|5/6in Halo Can Trim", "qty_4in_halo_can_trim|4in Halo Can Trim", "qty_18_3|18-3", "qty_1_2in_flexible_conduit_90_connector|1/2in Flexible Conduit 90 Connector", "qty_single_gang_bubble_cover|Single Gang Bubble Cover"]) {
     assert.equal(ids.filter((item) => item === kept).length, 1, kept);
   }
-  assert.match(html, /it\.name \+ " \\u2014 " \+ fmtQty\(it\.qty\) \+ " " \+ it\.unit/);
+  assert.match(html, /lineName\(it\) \+ " \\u2014 " \+ fmtQty\(it\.qty\) \+ " " \+ it\.unit/);
+  assert.match(html, /id="mat_search"/);
   assert.match(html, /Labor hrs @ \$100\/hr/);
   assert.equal(html.includes("gtag"), false);
 });

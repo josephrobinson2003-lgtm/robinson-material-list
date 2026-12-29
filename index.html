@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Robinson Electrical">
 <meta name="description" content="Robinson Electrical materials, timecards, and job photos">
-<meta name="app-version" content="20261111a">
+<meta name="app-version" content="20261229a">
 <title>Robinson Electrical</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/holiday.css">
@@ -222,6 +222,16 @@ details.cat .cat-name{flex:1;min-width:0}
 details.cat .badge{background:var(--blue);color:#fff;border-radius:999px;font-size:12px;padding:2px 9px;letter-spacing:0;text-transform:none;min-width:24px;text-align:center;font-weight:700}
 details.cat .badge.zero{background:#c9d2e0}
 .emptycat{padding:12px 14px 14px;color:var(--muted);font-size:14px}
+.searchcard{padding:12px 14px 14px}
+.searchcard label.f{font-size:14px;color:var(--navy)}
+.searchcard input.t{min-height:52px;font-size:18px}
+.searchcard .hint{padding:8px 2px 0}
+.subgroup{padding:10px 14px 4px;font-size:12px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--muted);background:#f7f9fc;border-top:1px solid var(--line)}
+.row .cat-tag{display:none;font-size:12px;color:var(--blue);font-weight:600;margin-top:2px}
+#search_results .row .cat-tag{display:block}
+#search_results .search-head{margin:10px 0 0;font-size:13px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--blue);padding:0 4px}
+#search_empty{padding:14px;color:var(--muted)}
+.row.hide{display:none}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
@@ -410,7 +420,12 @@ h3{margin:12px 0 6px;font-size:15px}
   <button type="button" class="btn new" id="notice_ok">Got it</button>
 </div>
 <form id="f" autocomplete="off" onsubmit="return false">
-  <section class="card">
+  <section class="card searchcard">
+    <label class="f" for="mat_search">Find a material</label>
+    <input class="t" id="mat_search" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name, size, or part number">
+    <div class="hint" id="search_hint">Type to search every menu. Menus stay closed until you open one.</div>
+  </section>
+  <section class="card" id="job_info_card">
     <h2>Job Info</h2>
     <div class="fields">
       <div><label class="f" for="h_date">Date</label><input class="t" type="date" id="h_date" name="date"></div>
@@ -423,12 +438,15 @@ h3{margin:12px 0 6px;font-size:15px}
       <div><label class="f" for="h_labor85">Labor hrs @ $85/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor85" name="labor85"></div>
     </div>
   </section>
-  <div class="hint">Tap a category to open it. Tap + / &minus; or type a number. Wire steps by 25 ft. Conduit steps by 10 ft. Leave at 0 if not used.</div>
+  <div class="hint" id="menu_hint">Tap a category to open it. Tap + / &minus; or type a number. Wire steps by 25 ft. Conduit steps by 10 ft. Leave at 0 if not used.</div>
   <div class="actions">
     <button type="button" class="btn secondary" id="prevlists">Previous Lists</button>
     <button type="button" class="btn secondary" id="newlistmain">New list</button>
   </div>
-  <div id="cats"></div>
+  <div id="mat_lists">
+    <div id="search_results" hidden></div>
+    <div id="cats"></div>
+  </div>
   <section class="card">
     <h2>Other items <span class="badge zero" id="b_other">0</span></h2>
     <div id="others"></div>
@@ -883,7 +901,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261111a";
+var APP_VERSION = "20261229a";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -899,156 +917,9 @@ function item(id, name, unit, step, note){
 }
 function ea(id, name){ return item(id, name, "ea", 1); }
 
-/* Existing items keep their ids. New categories are the menus; nothing was dropped. */
-var CATS = [
-  {name:"Rough In", items:[
-    ea("qty_single_gang_plastic_box", "Single Gang Plastic Box"),
-    ea("qty_two_gang_plastic_box", "Two Gang Plastic Box"),
-    ea("qty_three_gang_plastic_box", "Three Gang Plastic Box"),
-    ea("qty_four_gang_plastic_box", "Four Gang Plastic Box"),
-    ea("qty_1900_plastic_box_1_2in_single_mud_ring", "1900 Plastic Box & 1/2in Single Mud Ring"),
-    ea("qty_fiberglass_bar_hanger_light_box", "Fiberglass Bar Hanger Light Box"),
-    ea("qty_fiberglass_round_nail_on_box", "Fiberglass Round Nail-On Box"),
-    ea("qty_pancake_box", "Pancake Box"),
-    ea("qty_fan_brace_box", "Fan Brace Box"),
-    ea("qty_fan_pancake_box", "Fan Pancake Box"),
-    item("qty_milwaukee_staples_box_of_600", "Milwaukee Staples (Box of 600)", "box", 1),
-    ea("qty_stack_its_cable_stackers", "Stack-Its (cable stackers)"),
-    ea("qty_single_gang_cut_in_box", "Single Gang Cut-In Box"),
-    ea("qty_two_gang_cut_in_box", "Two Gang Cut-In Box"),
-    ea("qty_5in_halo_can_light", "5in Halo Can Light"),
-    ea("qty_5in_halo_cut_in_remodel_can", "5in Halo Cut-In / Remodel Can"),
-    ea("qty_4in_halo_can_light", "4in Halo Can Light"),
-    ea("qty_6in_wafer_can_light", "6in Wafer Can Light"),
-    ea("qty_4in_wafer_can_light", "4in Wafer Can Light"),
-    ea("qty_wafer_flat_bracket", "Wafer Flat Bracket"),
-    ea("qty_wafer_slider_bracket", "Wafer Slider Bracket"),
-    ea("qty_80cfm_panasonic_fan", "80CFM Panasonic Fan"),
-    ea("qty_110cfm_panasonic_fan", "110CFM Panasonic Fan"),
-    ea("qty_broan_50_cfm_bath_fan", "Broan 50 CFM Bath Fan")
-  ]},
-  {name:"Trims", items:[
-    ea("qty_toggle_dimmer_switch", "Toggle Dimmer Switch"),
-    ea("qty_single_pole_toggle_switch", "Single Pole Toggle Switch"),
-    ea("qty_3_way_toggle_switch", "3-Way Toggle Switch"),
-    ea("qty_4_way_toggle_switch", "4-Way Toggle Switch"),
-    ea("qty_lighted_3_way_switch", "Lighted 3-Way Switch"),
-    ea("qty_decor_dimmer_switch", "Decor Dimmer Switch"),
-    ea("qty_decor_single_pole_switch", "Decor Single Pole Switch"),
-    ea("qty_decor_3_way_switch", "Decor 3-Way Switch"),
-    ea("qty_decor_4_way_switch", "Decor 4-Way Switch"),
-    ea("qty_tr_duplex_receptacle", "TR Duplex Receptacle"),
-    ea("qty_ungrounded_receptacle", "Ungrounded Receptacle"),
-    ea("qty_tr_decor_receptacle", "TR Decor Receptacle"),
-    ea("qty_tr_gfci_receptacle", "TR GFCI Receptacle"),
-    ea("qty_tr_wr_gfci_receptacle", "TR WR GFCI Receptacle"),
-    ea("qty_surface_mount_dryer_receptacle", "Surface Mount Dryer Receptacle"),
-    ea("qty_surface_mount_range_receptacle", "Surface Mount Range Receptacle"),
-    ea("qty_dryer_receptacle", "Dryer Receptacle"),
-    ea("qty_range_receptacle", "Range Receptacle"),
-    ea("qty_dryer_range_stainless_steel_plate", "Dryer/Range Stainless Steel Plate"),
-    ea("qty_dryer_range_plate", "Dryer/Range Plate"),
-    ea("qty_duplex_receptacle_plate", "Duplex Receptacle Plate"),
-    ea("qty_single_gang_blank_cover", "Single Gang Blank Cover"),
-    ea("qty_single_gang_switch_plate", "Single Gang Switch Plate"),
-    ea("qty_two_gang_switch_plate", "Two Gang Switch Plate"),
-    ea("qty_three_gang_switch_plate", "Three Gang Switch Plate"),
-    ea("qty_four_gang_switch_plate", "Four Gang Switch Plate"),
-    ea("qty_decor_single_gang_plate", "Decor Single Gang Plate"),
-    ea("qty_decor_two_gang_plate", "Decor Two Gang Plate"),
-    ea("qty_decor_three_gang_plate", "Decor Three Gang Plate"),
-    ea("qty_decor_four_gang_plate", "Decor Four Gang Plate"),
-    ea("qty_kidde_smoke_detector", "Kidde Smoke Detector"),
-    ea("qty_kidde_smoke_co_combo", "Kidde Smoke/CO Combo"),
-    ea("qty_kidde_wireless_smoke_detector", "Kidde Wireless Smoke Detector"),
-    ea("qty_kidde_wireless_smoke_co_combo", "Kidde Wireless Smoke/CO Combo"),
-    ea("qty_kidde_wireless_bridge_unit", "Kidde Wireless Bridge Unit"),
-    ea("qty_5_6in_halo_can_trim", "5/6in Halo Can Trim"),
-    ea("qty_5_6in_halo_high_lumen_can_trim", "5/6in Halo High-Lumen Can Trim"),
-    ea("qty_4in_halo_can_trim", "4in Halo Can Trim"),
-    ea("qty_6in_disk_light", "6in Disk Light"),
-    ea("qty_chime_kit", "Chime Kit"),
-    ea("qty_keyless_fixture", "Keyless Fixture"),
-    ea("qty_pull_chain_fixture", "Pull-Chain Fixture")
-  ]},
-  {name:"Breakers", items:[
-    ea("qty_15amp_single", "15Amp Single"),
-    ea("qty_20amp_single", "20Amp Single"),
-    ea("qty_15amp_tandem", "15Amp Tandem"),
-    ea("qty_20amp_tandem", "20Amp Tandem"),
-    ea("qty_2_pole_20amp", "2 Pole 20Amp"),
-    ea("qty_2_pole_30amp", "2 Pole 30Amp"),
-    ea("qty_2_pole_40amp", "2 Pole 40Amp"),
-    ea("qty_2_pole_50amp", "2 Pole 50Amp"),
-    ea("qty_2_pole_60amp", "2 Pole 60Amp"),
-    ea("qty_2_pole_100amp", "2 Pole 100Amp"),
-    ea("qty_15amp_afci", "15Amp AFCI"),
-    ea("qty_20amp_afci", "20Amp AFCI"),
-    ea("qty_20amp_gfci", "20Amp GFCI"),
-    ea("qty_2_pole_20amp_gfci", "2 Pole 20Amp GFCI"),
-    ea("qty_2_pole_30amp_gfci", "2 Pole 30Amp GFCI"),
-    ea("qty_2_pole_50amp_gfci", "2 Pole 50Amp GFCI"),
-    ea("qty_35k_surge_protection", "35K Surge Protection"),
-    ea("qty_65k_surge_protection", "65K Surge Protection")
-  ]},
-  {name:"Conduit", items:[
-    item("qty_1_2in_emt", "1/2in EMT", "ft", 10),
-    ea("qty_1_2in_emt_connector", "1/2in EMT Connector"),
-    ea("qty_1_2in_emt_coupling", "1/2in EMT Coupling"),
-    item("qty_3_4in_emt", "3/4in EMT", "ft", 10),
-    ea("qty_3_4in_emt_connector", "3/4in EMT Connector"),
-    ea("qty_3_4in_emt_coupling", "3/4in EMT Coupling"),
-    item("qty_1_2in_flexible_conduit", "1/2in Flexible Conduit", "ft", 10),
-    item("qty_3_4in_flexible_conduit", "3/4in Flexible Conduit", "ft", 10),
-    item("qty_1_2in_seal_tight", "1/2in Seal Tight", "ft", 10),
-    item("qty_3_4in_seal_tight", "3/4in Seal Tight", "ft", 10),
-    ea("qty_1_2in_flexible_conduit_straight_connector", "1/2in Flexible Conduit Straight Connector"),
-    ea("qty_1_2in_flexible_conduit_90_connector", "1/2in Flexible Conduit 90 Connector"),
-    ea("qty_1_2in_straight_seal_tight_connector", "1/2in Straight Seal Tight Connector"),
-    ea("qty_1_2in_90_seal_tight_connector", "1/2in 90 Seal Tight Connector"),
-    ea("qty_3_4in_straight_seal_tight_connector", "3/4in Straight Seal Tight Connector"),
-    ea("qty_3_4in_90_seal_tight_connector", "3/4in 90 Seal Tight Connector")
-  ]},
-  {name:"Metal Boxes", items:[
-    ea("qty_deep_four_square_box", "Deep Four Square Box"),
-    ea("qty_shallow_four_square_box", "Shallow Four Square Box"),
-    ea("qty_deep_handy_box", "Deep Handy Box"),
-    ea("qty_shallow_handy_box", "Shallow Handy Box"),
-    ea("qty_screw_gun_bracket_16in", "Screw Gun Bracket 16in"),
-    ea("qty_screw_gun_bracket_24in", "Screw Gun Bracket 24in"),
-    ea("qty_metal_stud_four_square_box", "Metal Stud Four Square Box"),
-    ea("qty_single_gang_bell_box", "Single Gang Bell Box"),
-    ea("qty_two_gang_bell_box", "Two Gang Bell Box"),
-    ea("qty_round_bell_box", "Round Bell Box"),
-    ea("qty_octagon_box", "Octagon Box")
-  ]},
-  {name:"Wire", items:[
-    item("qty_14_2_romex", "14-2 Romex", "ft", 25),
-    item("qty_14_3_romex", "14-3 Romex", "ft", 25),
-    item("qty_12_2_romex", "12-2 Romex", "ft", 25),
-    item("qty_12_3_romex", "12-3 Romex", "ft", 25),
-    item("qty_10_3_romex", "10-3 Romex", "ft", 25),
-    item("qty_8_2_nmb_romex", "8-2 NM-B Romex", "ft", 25),
-    item("qty_6_3_nmb_romex", "6-3 NM-B Romex", "ft", 25),
-    item("qty_omni_wire", "Omni-Wire", "ft", 25),
-    item("qty_12_2_mc", "12-2 MC", "ft", 25),
-    item("qty_12_3_mc", "12-3 MC", "ft", 25),
-    item("qty_18_5", "18-5", "ft", 25, "thermostat / low-voltage"),
-    item("qty_18_3", "18-3", "ft", 25, "thermostat / low-voltage")
-  ]},
-  {name:"Misc", items:[
-    ea("qty_purple_wire_nuts", "Purple Wire Nuts"),
-    ea("qty_single_gang_bubble_cover", "Single Gang Bubble Cover"),
-    ea("qty_two_gang_bubble_cover", "Two Gang Bubble Cover"),
-    ea("qty_4in_to_3in_adapter", "4in-to-3in Adapter")
-  ]},
-  {name:"Repair", items:[
-    ea("qty_1_2in_ko_filler", "1/2\" KO filler"),
-    ea("qty_3_4in_ko_filler", "3/4\" KO filler"),
-    ea("qty_1in_ko_filler", "1\" KO filler"),
-    ea("qty_1_1_4in_ko_filler", "1-1/4\" KO filler")
-  ]}
-];
+/* Catalog is loaded from catalog.json so the Price Book can refresh without rewriting this page. */
+var CATS = [];
+var CATALOG_META = {version:""};
 
 function el(tag, attrs, html){ var e=document.createElement(tag); if(attrs) for(var k in attrs) e.setAttribute(k, attrs[k]); if(html!=null) e.innerHTML=html; return e; }
 function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
@@ -1058,22 +929,216 @@ function unitText(it){
 }
 
 var catsBox = $("cats");
-CATS.forEach(function(cat, ci){
-  var sec = el("details", {"class":"card cat", "id":"cat"+ci});
-  var sum = el("summary");
-  sum.innerHTML = '<span class="sum-in"><span class="chev" aria-hidden="true"></span><span class="cat-name">'+esc(cat.name)+'</span><span class="badge zero" id="b_cat'+ci+'">0</span></span>';
-  sec.appendChild(sum);
-  if (!cat.items.length) sec.appendChild(el("div", {"class":"emptycat"}, "No items in this category yet."));
-  cat.items.forEach(function(it){
-    var r = el("div", {"class":"row", "data-id": it.id});
-    r.innerHTML = '<div class="name">'+esc(it.name)+'<span class="u">'+esc(unitText(it))+'</span></div>'+
-      '<div class="step"><button type="button" class="minus" data-d="-1" aria-label="Less '+esc(it.name)+'">&minus;</button>'+
-      '<input type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="'+it.step+'" id="'+it.id+'" name="'+it.id+'" placeholder="0" aria-label="'+esc(it.name)+' quantity">'+
-      '<button type="button" class="plus" data-d="1" aria-label="More '+esc(it.name)+'">+</button></div>';
-    sec.appendChild(r);
+var searchBox = $("search_results");
+var ITEM_HOME = {};
+
+function normalizeQuery(value){
+  return String(value || "").toLowerCase()
+    .replace(/["”]/g, " in ")
+    .replace(/(\d)\s*-\s*inch(?:es)?/g, "$1 in")
+    .replace(/(\d)\s*inch(?:es)?/g, "$1 in")
+    .replace(/inches/g, "in")
+    .replace(/[^a-z0-9/]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+function itemHaystack(it){
+  var parts = [it.name, it.model, it.pn, it.note, it.category, it.group];
+  if (it.pns && it.pns.length) parts.push(it.pns.join(" "));
+  if (it.aliases && it.aliases.length) parts.push(it.aliases.join(" "));
+  return normalizeQuery(parts.filter(Boolean).join(" "));
+}
+function tokensOf(value){ return normalizeQuery(value).split(" ").filter(Boolean); }
+function tokenHits(hayTokens, token){
+  for (var i=0;i<hayTokens.length;i++){
+    var hay = hayTokens[i];
+    if (hay === token || hay.indexOf(token) === 0 || hay.replace(/\//g,"") === token) return true;
+  }
+  return false;
+}
+function itemMatches(it, query){
+  var qTokens = tokensOf(query);
+  if (!qTokens.length) return true;
+  var hayTokens = tokensOf(itemHaystack(it));
+  return qTokens.every(function(token){ return tokenHits(hayTokens, token); });
+}
+function searchScore(it, query){
+  var q = normalizeQuery(query);
+  var name = normalizeQuery(it.name);
+  var score = 0;
+  if (name === q) score += 100;
+  if (name.indexOf(q) === 0) score += 40;
+  if (name.indexOf(q) >= 0) score += 25;
+  if (String(it.pn || "") === String(query || "").trim()) score += 80;
+  if ((it.pns || []).indexOf(String(query || "").trim()) >= 0) score += 80;
+  if (/\bconduit\b/.test(name) && !/\b(box|cover|fitting|elbow|coupling)\b/.test(name)) score += 8;
+  return score;
+}
+function lineName(it){
+  var pn = it.pn || ((it.pns && it.pns[0]) || "");
+  return pn ? (it.name + " (PN " + pn + ")") : it.name;
+}
+function applyCatalog(data){
+  CATS = [];
+  CATALOG_META = {version: (data && data.version) || ""};
+  ((data && data.menus) || []).forEach(function(menu){
+    var items = (menu.items || []).map(function(it){
+      return {
+        id: it.id, name: it.name, unit: it.unit || "ea", step: it.step || 1,
+        note: it.note || "", group: it.group || "", model: it.model || "",
+        pn: it.pn || "", pns: it.pns || (it.pn ? [it.pn] : []),
+        aliases: it.aliases || [], category: menu.name
+      };
+    });
+    CATS.push({name: menu.name, items: items});
   });
-  catsBox.appendChild(sec);
-});
+}
+function renderCatalog(){
+  catsBox.innerHTML = "";
+  searchBox.innerHTML = "";
+  ITEM_HOME = {};
+  CATS.forEach(function(cat, ci){
+    var sec = el("details", {"class":"card cat", "id":"cat"+ci});
+    var sum = el("summary");
+    sum.innerHTML = '<span class="sum-in"><span class="chev" aria-hidden="true"></span><span class="cat-name">'+esc(cat.name)+'</span><span class="badge zero" id="b_cat'+ci+'">0</span></span>';
+    sec.appendChild(sum);
+    if (!cat.items.length) sec.appendChild(el("div", {"class":"emptycat"}, "No items in this category yet."));
+    var lastGroup = "";
+    cat.items.forEach(function(it){
+      if (it.group && it.group !== lastGroup){
+        sec.appendChild(el("div", {"class":"subgroup"}, esc(it.group)));
+        lastGroup = it.group;
+      }
+      var r = el("div", {"class":"row", "data-id": it.id, "data-cat": cat.name});
+      r.innerHTML = '<div class="name">'+esc(it.name)+'<span class="u">'+esc(unitText(it))+'</span><span class="cat-tag">'+esc(cat.name)+(it.group ? " · "+esc(it.group) : "")+'</span></div>'+
+        '<div class="step"><button type="button" class="minus" data-d="-1" aria-label="Less '+esc(it.name)+'">&minus;</button>'+
+        '<input type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="'+it.step+'" id="'+it.id+'" name="'+it.id+'" placeholder="0" aria-label="'+esc(it.name)+' quantity">'+
+        '<button type="button" class="plus" data-d="1" aria-label="More '+esc(it.name)+'">+</button></div>';
+      sec.appendChild(r);
+      ITEM_HOME[it.id] = {parent: sec, next: null};
+    });
+    catsBox.appendChild(sec);
+  });
+  CATS.forEach(function(cat){
+    cat.items.forEach(function(it, idx){
+      var row = document.querySelector('.row[data-id="'+it.id+'"]');
+      var nextId = cat.items[idx+1] && cat.items[idx+1].id;
+      ITEM_HOME[it.id] = {parent: row && row.parentNode, nextId: nextId || ""};
+    });
+  });
+  ITEM_BY_ID = {};
+  CATS.forEach(function(c){ c.items.forEach(function(it){ ITEM_BY_ID[it.id]=it; }); });
+}
+function restoreRows(){
+  CATS.forEach(function(cat, ci){
+    var sec = $("cat"+ci);
+    if (!sec) return;
+    cat.items.forEach(function(it){
+      var row = document.querySelector('.row[data-id="'+it.id+'"]');
+      if (!row) return;
+      row.classList.remove("hide");
+      var home = ITEM_HOME[it.id];
+      if (home && home.nextId){
+        var next = document.querySelector('.row[data-id="'+home.nextId+'"]');
+        if (next && next.parentNode === sec) sec.insertBefore(row, next);
+        else sec.appendChild(row);
+      } else sec.appendChild(row);
+    });
+  });
+}
+function currentQty(){
+  var qty = {};
+  CATS.forEach(function(c){ c.items.forEach(function(it){ var inp=$(it.id); if (inp && num(inp.value)) qty[it.id]=inp.value; }); });
+  return qty;
+}
+function applyQty(qty){
+  Object.keys(qty || {}).forEach(function(id){ if ($(id)) $(id).value = qty[id]; });
+}
+function applySearch(){
+  var input = $("mat_search");
+  var q = input ? input.value : "";
+  var hint = $("search_hint");
+  var qty = currentQty();
+  renderCatalog();
+  applyQty(qty);
+  searchBox.innerHTML = "";
+  var jobCard = $("job_info_card");
+  var menuHint = $("menu_hint");
+  if (!String(q).trim()){
+    searchBox.hidden = true;
+    catsBox.hidden = false;
+    if (jobCard) jobCard.hidden = false;
+    if (menuHint) menuHint.hidden = false;
+    if (hint) hint.textContent = "Type to search every menu. Menus stay closed until you open one.";
+    update();
+    return;
+  }
+  var groups = [];
+  var hitCount = 0;
+  CATS.forEach(function(cat){
+    var matched = cat.items.filter(function(it){ return itemMatches(it, q); });
+    matched.sort(function(a, b){ return searchScore(b, q) - searchScore(a, q) || String(a.name).localeCompare(String(b.name), undefined, {numeric:true}); });
+    if (!matched.length) return;
+    groups.push({name: cat.name, items: matched, best: searchScore(matched[0], q)});
+    hitCount += matched.length;
+  });
+  groups.sort(function(a, b){ return b.best - a.best; });
+  groups.forEach(function(group){
+    searchBox.appendChild(el("div", {"class":"search-head"}, esc(group.name)));
+    var card = el("section", {"class":"card"});
+    group.items.forEach(function(it){
+      var row = document.querySelector('.row[data-id="'+it.id+'"]');
+      if (row) card.appendChild(row);
+    });
+    searchBox.appendChild(card);
+  });
+  if (!hitCount) searchBox.appendChild(el("div", {"class":"card", "id":"search_empty"}, "No materials match that search."));
+  searchBox.hidden = false;
+  catsBox.hidden = true;
+  if (jobCard) jobCard.hidden = true;
+  if (menuHint) menuHint.hidden = true;
+  if (hint) hint.textContent = hitCount ? (hitCount + (hitCount===1 ? " match" : " matches") + ". The category is shown under each name.") : "No materials match that search.";
+  update();
+}
+function catalogHasPrices(data){
+  try { return /\$\s*\d|unit cost|markup/i.test(JSON.stringify(data || {})); }
+  catch(_){ return true; }
+}
+function loadCatalog(){
+  var cached = null;
+  try { cached = JSON.parse(localStorage.getItem("re_material_catalog_v1") || "null"); } catch(_){ cached = null; }
+  return fetch("catalog.json", {cache:"no-store"}).then(function(res){
+    if (!res.ok) throw new Error("catalog");
+    return res.json();
+  }).then(function(data){
+    if (cached && cached.menus && cached.version && data.version && cached.version > data.version && !catalogHasPrices(cached)) return cached;
+    return data;
+  }).catch(function(){
+    if (cached && cached.menus && !catalogHasPrices(cached)) return cached;
+    throw new Error("The material catalog could not be loaded.");
+  }).then(function(data){
+    if (catalogHasPrices(data)) throw new Error("The material catalog could not be loaded.");
+    applyCatalog(data);
+    renderCatalog();
+    return refreshCatalogFromServer(data);
+  });
+}
+function refreshCatalogFromServer(current){
+  if (!window.RobinsonBackend || !window.RobinsonBackend.fetchCatalog) return Promise.resolve(current);
+  return window.RobinsonBackend.fetchCatalog().then(function(remote){
+    if (!remote || !remote.menus || catalogHasPrices(remote)) return current;
+    if (remote.version && current.version && remote.version < current.version) return current;
+    try { localStorage.setItem("re_material_catalog_v1", JSON.stringify(remote)); } catch(_){}
+    var qty = {};
+    CATS.forEach(function(c){ c.items.forEach(function(it){ var inp=$(it.id); if (inp && num(inp.value)) qty[it.id]=inp.value; }); });
+    applyCatalog(remote);
+    renderCatalog();
+    Object.keys(qty).forEach(function(id){ if ($(id)) $(id).value = qty[id]; });
+    applySearch();
+    update();
+    return remote;
+  }).catch(function(){ return current; });
+}
 var others = $("others");
 for (var i=1;i<=OTHER_ROWS;i++){
   var o = el("div", {"class":"orow"});
@@ -1083,13 +1148,12 @@ for (var i=1;i<=OTHER_ROWS;i++){
 }
 
 var ITEM_BY_ID = {};
-CATS.forEach(function(c){ c.items.forEach(function(it){ ITEM_BY_ID[it.id]=it; }); });
 
 function num(v){ var n=parseFloat(v); return isFinite(n) && n>0 ? n : 0; }
 function fmtQty(n){ return (Math.round(n*100)/100).toString(); }
 function setCatOpen(ci, open){ var d=$("cat"+ci); if(d) d.open = !!open; }
 
-catsBox.addEventListener("click", function(e){
+$("mat_lists").addEventListener("click", function(e){
   var b = e.target.closest("button[data-d]"); if(!b) return;
   var row = b.closest(".row"); var it = ITEM_BY_ID[row.getAttribute("data-id")];
   var inp = $(it.id); var v = num(inp.value) + parseInt(b.getAttribute("data-d"),10)*it.step;
@@ -1097,6 +1161,8 @@ catsBox.addEventListener("click", function(e){
   inp.value = v ? fmtQty(v) : "";
   update();
 });
+$("mat_search").addEventListener("input", applySearch);
+$("mat_search").addEventListener("search", applySearch);
 document.addEventListener("input", function(e){
   if (e.target.id === "h_address" && e.target.value.trim()) { e.target.classList.remove("err"); $("addr_err").classList.remove("show"); }
   if (e.target.id === "h_employee") { try{ localStorage.setItem(NAME_KEY, e.target.value.trim()); }catch(_){} }
@@ -1156,7 +1222,7 @@ function collect(){
   };
   CATS.forEach(function(c){
     var g = {name:c.name, items:[]};
-    c.items.forEach(function(it){ var q=num($(it.id).value); if(q>0){ g.items.push({id:it.id,name:it.name,unit:it.unit,qty:q}); s.totalQty+=q; s.lines++; } });
+    c.items.forEach(function(it){ var q=num($(it.id) && $(it.id).value); if(q>0){ g.items.push({id:it.id,name:it.name,unit:it.unit,qty:q,pn:it.pn||"",model:it.model||""}); s.totalQty+=q; s.lines++; } });
     if (g.items.length) s.groups.push(g);
   });
   for (var i=1;i<=OTHER_ROWS;i++){
@@ -1169,7 +1235,7 @@ function update(){
   var lines=0, pieces=0, ft=0;
   CATS.forEach(function(c, ci){
     var n=0;
-    c.items.forEach(function(it){ var inp=$(it.id), q=num(inp.value); inp.closest(".row").classList.toggle("has", q>0); if(q>0){ n++; lines++; if(it.unit==="ft") ft+=q; else pieces+=q; } });
+    c.items.forEach(function(it){ var inp=$(it.id); if(!inp) return; var q=num(inp.value); var row=inp.closest(".row"); if(row) row.classList.toggle("has", q>0); if(q>0){ n++; lines++; if(it.unit==="ft") ft+=q; else pieces+=q; } });
     var b=$("b_cat"+ci); b.textContent=n; b.classList.toggle("zero", !n);
   });
   var on=0;
@@ -1220,7 +1286,7 @@ function listHasContent(L){
 }
 function snapshotFromForm(){
   var qty = {};
-  CATS.forEach(function(c){ c.items.forEach(function(it){ var q=num($(it.id).value); if(q) qty[it.id]=fmtQty(q); }); });
+  CATS.forEach(function(c){ c.items.forEach(function(it){ var inp=$(it.id); var q=num(inp && inp.value); if(q) qty[it.id]=fmtQty(q); }); });
   var oth = [];
   for (var i=1;i<=OTHER_ROWS;i++){
     var n=$("other_name_"+i).value, q=num($("other_qty_"+i).value);
@@ -1696,7 +1762,7 @@ function buildPdf(s){
       if (need(RH)) secBar(g.name + " (cont.)", true);
       if (idx % 2) { doc.setFillColor(248,249,252); doc.rect(L, y, R-L, RH, "F"); }
       doc.setDrawColor.apply(doc,LINE); doc.line(L, y+RH, R, y+RH);
-      doc.setFont("helvetica","normal"); doc.setFontSize(10.5); doc.text(it.name, L+6, y+12.5);
+      doc.setFont("helvetica","normal"); doc.setFontSize(10.5); doc.text(lineName(it), L+6, y+12.5);
       doc.setFont("helvetica","bold"); doc.text(fmtQty(it.qty), R-86, y+12.5, {align:"right"});
       doc.setFont("helvetica","normal"); doc.text(it.unit, R-44, y+12.5);
       y += RH;
@@ -1764,7 +1830,7 @@ function buildPdf(s){
 }
 function textLines(s){
   var out=[];
-  s.groups.forEach(function(g){ g.items.forEach(function(it){ out.push(it.name + " \u2014 " + fmtQty(it.qty) + " " + it.unit); }); });
+  s.groups.forEach(function(g){ g.items.forEach(function(it){ out.push(lineName(it) + " \u2014 " + fmtQty(it.qty) + " " + it.unit); }); });
   s.others.forEach(function(o){ out.push(o.name + " \u2014 " + fmtQty(o.qty) + " ea"); });
   return out;
 }
@@ -1780,7 +1846,7 @@ function mailBody(s){
   if (s.labor100) b.push("Labor hrs @ $100/hr: " + fmtQty(s.labor100));
   if (s.labor85) b.push("Labor hrs @ $85/hr: " + fmtQty(s.labor85));
   b.push("");
-  s.groups.forEach(function(g){ b.push(g.name.toUpperCase()); g.items.forEach(function(it){ b.push(it.name + " \u2014 " + fmtQty(it.qty) + " " + it.unit); }); b.push(""); });
+  s.groups.forEach(function(g){ b.push(g.name.toUpperCase()); g.items.forEach(function(it){ b.push(lineName(it) + " \u2014 " + fmtQty(it.qty) + " " + it.unit); }); b.push(""); });
   if (s.others.length){ b.push("OTHER ITEMS"); s.others.forEach(function(o){ b.push(o.name + " \u2014 " + fmtQty(o.qty) + " ea"); }); b.push(""); }
   if (s.notes){ b.push("NOTES"); b.push(s.notes); b.push(""); }
   if (s.photoCount){
@@ -1887,10 +1953,18 @@ $("notice_ok").addEventListener("click", function(){
 });
 window.addEventListener("pagehide", function(){ persistActive(); });
 
-preloadLogo();
-boot();
-gcPhotos();
-maybeShowNotice();
+loadCatalog().then(function(){
+  preloadLogo();
+  boot();
+  gcPhotos();
+  maybeShowNotice();
+}).catch(function(err){
+  toast((err && err.message) || "The material catalog could not be loaded.", 5000);
+  preloadLogo();
+  boot();
+  gcPhotos();
+  maybeShowNotice();
+});
 
 window.__materialApp = {
   collect: collect, textLines: textLines, mailBody: mailBody, fileName: function(){ return pdfFileName(collect()); },

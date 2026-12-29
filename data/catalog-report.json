@@ -1,0 +1,98 @@
+{
+  "priceBookRows": 430,
+  "existingKept": 131,
+  "addedByMenu": {
+    "Rough In": 21,
+    "Trims": 45,
+    "Breakers": 14,
+    "Conduit": 81,
+    "Metal Boxes": 41,
+    "Wire": 22,
+    "Misc": 70,
+    "Repair": 3,
+    "Service": 13
+  },
+  "addedTotal": 310,
+  "catalogItems": 441,
+  "merged": [
+    {
+      "name": "PVC conduit end cap",
+      "model": "PVC CAP",
+      "pns": [
+        "11749",
+        "11752",
+        "11759"
+      ],
+      "count": 3
+    },
+    {
+      "name": "insulating plastic bushing",
+      "model": "BRDGPORT 324",
+      "pns": [
+        "21127",
+        "24127"
+      ],
+      "count": 2
+    },
+    {
+      "name": "PVC service head / weatherhead",
+      "model": "PVC 1-1/4",
+      "pns": [
+        "11671",
+        "116714",
+        "11674"
+      ],
+      "count": 3
+    },
+    {
+      "name": "Lutron Ariadni C.L LED dimmer, white",
+      "model": "LUTRON AYCL-153PH-WH",
+      "pns": [
+        "24936",
+        "99895"
+      ],
+      "count": 2
+    },
+    {
+      "name": "3M coloring / phase tape, white",
+      "model": "3M 35-WHT-3/4X66FT",
+      "pns": [
+        "41071",
+        "41074"
+      ],
+      "count": 2
+    },
+    {
+      "name": "ship auger bit",
+      "model": "IDEAL 36-624",
+      "pns": [
+        "32964",
+        "32961"
+      ],
+      "count": 2
+    },
+    {
+      "name": "Ideal Twister wire connector",
+      "model": "IDEAL 30-1347JR",
+      "pns": [
+        "35005",
+        "36008"
+      ],
+      "count": 2
+    },
+    {
+      "name": "range/dryer receptacle",
+      "model": "P&S P242RRD",
+      "pns": [
+        "28474",
+        "29474",
+        "29471"
+      ],
+      "count": 3
+    }
+  ],
+  "skipped": [],
+  "newMenus": [
+    "Service"
+  ]
+}

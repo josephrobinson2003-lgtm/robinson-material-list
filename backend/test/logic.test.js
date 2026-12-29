@@ -1710,6 +1710,23 @@ test("one photo opens at viewing size, falls back to a small file, and every fai
   assert.match(crashed.code, /info-500/);
 });
 
+test("saved material items keep the part number and the catalog route has no prices", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory });
+  const saved = logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "LPN", address: "123 Main St", items: [{ id: "qty_12_2_romex", name: "12-2 Romex", qty: 50, unit: "ft", pn: "13790" }] }
+  }, deps);
+  assert.equal(saved.status, 202);
+  const seen = logic.handleRequest({ method: "POST", path: "/api/materials", token: "ada-token-12345678", body: { jobId: saved.jobId } }, deps);
+  assert.equal(seen.lists[0].items[0].name, "12-2 Romex");
+  assert.equal(seen.lists[0].items[0].pn, "13790");
+  const catalog = logic.handleRequest({ method: "POST", path: "/api/catalog", body: {} }, deps);
+  assert.equal(catalog.status, 200);
+  assert.equal(JSON.stringify(catalog).includes("unit cost"), false);
+  assert.equal(/\$\s*\d/.test(JSON.stringify(catalog.catalog || {})), false);
+});
+
 test("the live script wires the preview helpers and never returns a link", () => {
   const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
   assert.match(code, /graphPhotoInfos: function/);

@@ -224,6 +224,11 @@ export async function startCrewApp() {
       const savedJob = (list && (list.jobId || (list.address ? jobIdForLabel(list.address) : ""))) || "";
       invalidateJob(savedJob);
       return callBackend("/api/materials", materialPayload(list)).then((result) => { invalidateJob(savedJob); return result; });
+    },
+    fetchCatalog() {
+      const config = readDeviceConfig(localStorage);
+      if (!config.configured) return Promise.resolve(null);
+      return callBackend("/api/catalog", {}).then((result) => (result && result.data && result.data.catalog) || null);
     }
   };
   window.RobinsonJobs = {

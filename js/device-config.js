@@ -64,7 +64,12 @@ export async function postBackend(config, path, body, fetchImpl) {
 export function materialPayload(list) {
   const items = [];
   ((list && list.groups) || []).forEach((group) => {
-    (group.items || []).forEach((item) => items.push({ name: item.name, qty: item.qty, unit: item.unit }));
+    (group.items || []).forEach((item) => {
+      const row = { name: item.name, qty: item.qty, unit: item.unit };
+      if (item.pn) row.pn = item.pn;
+      if (item.id) row.id = item.id;
+      items.push(row);
+    });
   });
   (list && list.others || []).forEach((item) => items.push({ name: item.name, qty: item.qty, unit: "ea" }));
   return {
