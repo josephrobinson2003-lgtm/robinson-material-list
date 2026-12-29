@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.js backend/test/*.test.js"
+    "test": "node --test test/*.test.js backend/test/*.test.js",
+    "catalog": "node scripts/generate-catalog.mjs"
   }
 }

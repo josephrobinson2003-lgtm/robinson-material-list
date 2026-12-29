@@ -1710,6 +1710,23 @@ test("one photo opens at viewing size, falls back to a small file, and every fai
   assert.match(crashed.code, /info-500/);
 });
 
+test("saved material items keep the part number and the catalog route has no prices", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory });
+  const saved = logic.handleRequest({
+    method: "POST", path: "/api/materials", token: "ada-token-12345678",
+    body: { listId: "LPN", address: "123 Main St", items: [{ id: "qty_12_2_romex", name: "12-2 Romex", qty: 50, unit: "ft", pn: "13790" }] }
+  }, deps);
+  assert.equal(saved.status, 202);
+  const seen = logic.handleRequest({ method: "POST", path: "/api/materials", token: "ada-token-12345678", body: { jobId: saved.jobId } }, deps);
+  assert.equal(seen.lists[0].items[0].name, "12-2 Romex");
+  assert.equal(seen.lists[0].items[0].pn, "13790");
+  const catalog = logic.handleRequest({ method: "POST", path: "/api/catalog", body: {} }, deps);
+  assert.equal(catalog.status, 200);
+  assert.equal(JSON.stringify(catalog).includes("unit cost"), false);
+  assert.equal(/\$\s*\d/.test(JSON.stringify(catalog.catalog || {})), false);
+});
+
 test("the live script wires the preview helpers and never returns a link", () => {
   const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
   assert.match(code, /graphPhotoInfos: function/);
@@ -1720,6 +1737,26 @@ test("the live script wires the preview helpers and never returns a link", () =>
   assert.match(graph, /fetchAll\(requests\)/);
 });
 
+
+test("the latest app version is public, and unset properties publish no update", () => {
+  const deps = memoryDeps({ employees: [] });
+  const empty = logic.handleRequest({ method: "POST", path: "/api/app-version", body: {} }, deps);
+  assert.equal(empty.status, 200);
+  assert.equal(empty.update, null);
+  deps.latestApp = () => ({ versionCode: "34", versionName: "1.10.17", url: "https://example.com/crew.apk" });
+  const ready = logic.handleRequest({ method: "GET", path: "/api/app-version", body: {} }, deps);
+  assert.equal(ready.status, 200);
+  assert.equal(ready.update.versionCode, 34);
+  assert.equal(ready.update.versionName, "1.10.17");
+  assert.equal(ready.update.url, "https://example.com/crew.apk");
+  assert.equal(logic.saveLatestAppVersion(34, "1.10.17", "https://example.com/crew.apk").ok, true);
+  assert.equal(logic.saveLatestAppVersion(0, "1.10.17", "https://example.com/crew.apk").ok, false);
+  assert.equal(logic.saveLatestAppVersion(34, "1.10.17", "http://example.com/crew.apk").reason, "https-url");
+  const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
+  assert.match(code, /function setLatestAppVersion\(code, name, url\)/);
+  assert.match(code, /LATEST_APP_VERSION_CODE/);
+  assert.match(code, /LATEST_APP_URL/);
+});
 
 test("a request body that did not parse is a 400, never a fake sign-out", () => {
   const deps = { employees: () => [] };

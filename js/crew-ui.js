@@ -1,4 +1,5 @@
 import { unconfiguredBackend } from "./backend.js";
+import { APP_VERSION_CODE, openUpdateUrl, updateOffer } from "./app-update.js";
 import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
@@ -186,7 +187,7 @@ export async function startCrewApp() {
   guardStep("photo sections", () => wirePhotoSections());
   try { privacyOpen = !privacyNoticeSeen(localStorage); } catch { privacyOpen = true; }
   try { draw(); restoreTab(); } catch { /* the loading ring in the page stays until the first good draw */ }
-  try { await Promise.all([healthWarm.catch(() => {}), refreshSharedJobs()]); } catch (err) { reportError("jobs", err); }
+  try { await Promise.all([healthWarm.catch(() => {}), refreshSharedJobs(), checkAppUpdate()]); } catch (err) { reportError("jobs", err); }
   appStarting = false;
   jobsLoading = false;
   jobsUpdating = false;
@@ -224,6 +225,11 @@ export async function startCrewApp() {
       const savedJob = (list && (list.jobId || (list.address ? jobIdForLabel(list.address) : ""))) || "";
       invalidateJob(savedJob);
       return callBackend("/api/materials", materialPayload(list)).then((result) => { invalidateJob(savedJob); return result; });
+    },
+    fetchCatalog() {
+      const config = readDeviceConfig(localStorage);
+      if (!config.configured) return Promise.resolve(null);
+      return callBackend("/api/catalog", {}).then((result) => (result && result.data && result.data.catalog) || null);
     }
   };
   window.RobinsonJobs = {
@@ -1446,6 +1452,37 @@ async function pollNative(force) {
     }
   }
   return status;
+}
+
+let updateCheckBusy = false;
+let pendingUpdate = null;
+
+function paintUpdateBanner(offer) {
+  const banner = document.getElementById("update_banner");
+  if (!banner) return;
+  pendingUpdate = offer || null;
+  banner.hidden = !offer;
+}
+
+async function checkAppUpdate() {
+  if (updateCheckBusy) return;
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    paintUpdateBanner(null);
+    return;
+  }
+  updateCheckBusy = true;
+  try {
+    // Use postBackend, not callBackend: an older live server answers this path with unauthenticated,
+    // and that must not sign the phone out.
+    const remote = await postBackend(config, "/api/app-version", {});
+    const data = remote && remote.data ? remote.data : null;
+    paintUpdateBanner(updateOffer(APP_VERSION_CODE, data));
+  } catch {
+    paintUpdateBanner(null);
+  } finally {
+    updateCheckBusy = false;
+  }
 }
 
 async function refreshServerHealth() {
@@ -2957,10 +2994,19 @@ if (typeof document !== "undefined") {
     document.documentElement.classList.toggle("holiday-paused", document.visibilityState !== "visible");
     // A launch-time health check that failed (no signal, server waking) must not stick for the whole session.
     if (document.visibilityState === "visible" && (!serverHealthy || !photosConnected)) refreshServerHealth().catch(() => {});
+    if (document.visibilityState === "visible") checkAppUpdate().catch(() => {});
     // Photos may have finished in the background while the app was away.
     if (document.visibilityState === "visible") pollNative().catch(() => {});
   });
-  window.addEventListener("online", () => { if (!serverHealthy || !photosConnected) refreshServerHealth().catch(() => {}); });
+  window.addEventListener("online", () => {
+    if (!serverHealthy || !photosConnected) refreshServerHealth().catch(() => {});
+    checkAppUpdate().catch(() => {});
+  });
+  document.addEventListener("click", (event) => {
+    const button = event.target && event.target.closest && event.target.closest("#update_banner");
+    if (!button || !pendingUpdate) return;
+    openUpdateUrl(pendingUpdate.url);
+  });
   document.addEventListener("click", (event) => {
     if (event.target && event.target.id === "holiday_preview_close") closeHolidayPreview();
     if (event.target && event.target.id === "holiday_preview_back") openHolidayPreview();
