@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { generateCatalog } from "../scripts/generate-catalog.mjs";
 import { readWorkbook, rowsAsObjects } from "../scripts/xlsx-read.mjs";
-import { catalogHasPrices, itemMatches, normalizeQuery, searchCatalog } from "../js/catalog.js";
+import { catalogHasPrices, filterMenu, itemMatches, normalizeQuery, searchCatalog } from "../js/catalog.js";
 import { materialPayload } from "../js/device-config.js";
 
 const catalog = JSON.parse(readFileSync(new URL("../catalog.json", import.meta.url), "utf8"));
@@ -76,6 +76,24 @@ test("search matches name, model, and part number and ignores case and inch spel
   assert.equal(searchCatalog(catalog, "no-such-material-xyz").length, 0);
   assert.match(html, /id="mat_search"/);
   assert.match(html, /cat-tag/);
+});
+
+test("a menu filter narrows only that menu by name, model, or part number", () => {
+  const conduit = catalog.menus.find((menu) => menu.name === "Conduit");
+  const trims = catalog.menus.find((menu) => menu.name === "Trims");
+  const pvc = filterMenu(conduit, "2-inch PVC");
+  assert.equal(pvc.length > 0, true);
+  assert.equal(pvc.every((item) => item.category === "Conduit" || !item.category), true);
+  assert.equal(pvc.some((item) => item.name.includes('2" PVC') || item.pn === "10855"), true);
+  assert.equal(filterMenu(trims, "2-inch PVC").some((item) => item.pn === "10855"), false);
+  assert.equal(filterMenu(conduit, "10855").some((item) => item.pn === "10855" || (item.pns || []).includes("10855")), true);
+  assert.equal(filterMenu(conduit, "PVC 2-IN").some((item) => /2" PVC Schedule 40/i.test(item.name)), true);
+  assert.equal(filterMenu(conduit, "").length, conduit.items.length);
+  assert.equal(filterMenu(conduit, "OMNI").length, 0);
+  assert.match(html, /class="t menu-q"/);
+  assert.match(html, /Filter '\+esc\(cat\.name\)/);
+  assert.match(html, /clearMenuFilter/);
+  assert.match(html, /id="mat_search"/);
 });
 
 test("saved material payload keeps the item name and part number", () => {

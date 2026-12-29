@@ -52,6 +52,11 @@ export function searchScore(item, query) {
   return score;
 }
 
+export function filterMenu(menu, query) {
+  const items = (menu && menu.items) || [];
+  return items.filter((item) => itemMatches(item, query));
+}
+
 export function searchCatalog(catalog, query) {
   const menus = (catalog && catalog.menus) || [];
   const q = String(query || "").trim();

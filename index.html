@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Robinson Electrical">
 <meta name="description" content="Robinson Electrical materials, timecards, and job photos">
-<meta name="app-version" content="20261229a">
+<meta name="app-version" content="20261229b">
 <title>Robinson Electrical</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/holiday.css">
@@ -231,7 +231,11 @@ details.cat .badge.zero{background:#c9d2e0}
 #search_results .row .cat-tag{display:block}
 #search_results .search-head{margin:10px 0 0;font-size:13px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--blue);padding:0 4px}
 #search_empty{padding:14px;color:var(--muted)}
-.row.hide{display:none}
+.row.hide,.subgroup.hide{display:none}
+.menu-filter{padding:10px 12px 8px;border-bottom:1px solid var(--line);background:#fbfcfe}
+.menu-filter input.t{min-height:48px;font-size:16px;padding:10px 12px}
+.menu-empty{display:none;padding:12px 14px 14px;color:var(--muted);font-size:14px}
+.menu-empty.show{display:block}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
@@ -901,7 +905,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261229a";
+var APP_VERSION = "20261229b";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -1002,6 +1006,10 @@ function renderCatalog(){
     var sum = el("summary");
     sum.innerHTML = '<span class="sum-in"><span class="chev" aria-hidden="true"></span><span class="cat-name">'+esc(cat.name)+'</span><span class="badge zero" id="b_cat'+ci+'">0</span></span>';
     sec.appendChild(sum);
+    var filter = el("div", {"class":"menu-filter"});
+    filter.innerHTML = '<input class="t menu-q" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" data-menu="'+ci+'" placeholder="Filter '+esc(cat.name)+'" aria-label="Filter '+esc(cat.name)+'">';
+    sec.appendChild(filter);
+    sec.appendChild(el("div", {"class":"menu-empty"}, "No items in this menu match."));
     if (!cat.items.length) sec.appendChild(el("div", {"class":"emptycat"}, "No items in this category yet."));
     var lastGroup = "";
     cat.items.forEach(function(it){
@@ -1053,6 +1061,38 @@ function currentQty(){
 }
 function applyQty(qty){
   Object.keys(qty || {}).forEach(function(id){ if ($(id)) $(id).value = qty[id]; });
+}
+function applyMenuFilter(ci, query){
+  var cat = CATS[ci];
+  var sec = $("cat"+ci);
+  if (!cat || !sec) return;
+  var q = String(query || "");
+  var shown = 0;
+  cat.items.forEach(function(it){
+    var row = sec.querySelector('.row[data-id="'+it.id+'"]');
+    if (!row) return;
+    var ok = itemMatches(it, q);
+    row.classList.toggle("hide", !ok);
+    if (ok) shown++;
+  });
+  Array.prototype.forEach.call(sec.querySelectorAll(".subgroup"), function(group){
+    var node = group.nextElementSibling;
+    var visible = false;
+    while (node && !node.classList.contains("subgroup")){
+      if (node.classList.contains("row") && !node.classList.contains("hide")) visible = true;
+      node = node.nextElementSibling;
+    }
+    group.classList.toggle("hide", !!String(q).trim() && !visible);
+  });
+  var empty = sec.querySelector(".menu-empty");
+  if (empty) empty.classList.toggle("show", !!String(q).trim() && shown === 0);
+}
+function clearMenuFilter(sec){
+  if (!sec) return;
+  var input = sec.querySelector(".menu-q");
+  if (input) input.value = "";
+  var ci = sec.id && sec.id.indexOf("cat") === 0 ? parseInt(sec.id.slice(3), 10) : -1;
+  if (ci >= 0) applyMenuFilter(ci, "");
 }
 function applySearch(){
   var input = $("mat_search");
@@ -1163,6 +1203,24 @@ $("mat_lists").addEventListener("click", function(e){
 });
 $("mat_search").addEventListener("input", applySearch);
 $("mat_search").addEventListener("search", applySearch);
+catsBox.addEventListener("input", function(e){
+  var input = e.target.closest(".menu-q");
+  if (!input) return;
+  applyMenuFilter(parseInt(input.getAttribute("data-menu"), 10), input.value);
+});
+catsBox.addEventListener("search", function(e){
+  var input = e.target.closest(".menu-q");
+  if (!input) return;
+  applyMenuFilter(parseInt(input.getAttribute("data-menu"), 10), input.value);
+});
+catsBox.addEventListener("toggle", function(e){
+  var sec = e.target;
+  if (!sec || !sec.classList || !sec.classList.contains("cat") || sec.open) return;
+  clearMenuFilter(sec);
+}, true);
+catsBox.addEventListener("click", function(e){
+  if (e.target.closest(".menu-filter")) e.stopPropagation();
+});
 document.addEventListener("input", function(e){
   if (e.target.id === "h_address" && e.target.value.trim()) { e.target.classList.remove("err"); $("addr_err").classList.remove("show"); }
   if (e.target.id === "h_employee") { try{ localStorage.setItem(NAME_KEY, e.target.value.trim()); }catch(_){} }
