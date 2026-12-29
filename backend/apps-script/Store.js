@@ -14,6 +14,7 @@ function ensureSpreadsheet_() {
   ensureTab_(book, "Scopes", SCOPE_HEADERS);
   ensureTab_(book, "Pto", PTO_HEADERS);
   ensureTab_(book, "Jobs", JOB_HEADERS);
+  ensureTab_(book, "Tracker", TRACKER_HEADERS);
   return book.getId();
 }
 
@@ -136,6 +137,14 @@ function saveRows_(name, headers, rows) {
 
 function saveJobs_(rows) {
   saveRows_("Jobs", JOB_HEADERS, rows);
+}
+
+function readTracker_() {
+  return readSheet_("Tracker", TRACKER_HEADERS);
+}
+
+function saveTracker_(rows) {
+  saveRows_("Tracker", TRACKER_HEADERS, rows);
 }
 
 function readEmployees_() {

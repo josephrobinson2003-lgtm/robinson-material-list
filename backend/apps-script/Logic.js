@@ -14,6 +14,8 @@ var MATERIAL_HEADERS = [
 var SCOPE_HEADERS = ["jobId", "address", "lat", "lng", "contractor", "tasksJson", "updatedAt"];
 
 var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt"];
+var TRACKER_HEADERS = ["itemId", "jobId", "text", "category", "status", "note", "addedBy", "addedByName", "addedAt", "updatedAt", "doneBy", "doneAt"];
+var TRACKER_CATEGORIES = { Trim: true, "Startup/Fire-up": true, Inspection: true, "Waiting on others": true, Other: true };
 
 /** Read-only JR scope files. Nothing in this folder is written. */
 var SCOPES_FOLDER = "Desktop/Robinson Electrical/Accounting/Scopes";
@@ -2119,6 +2121,7 @@ function handleRequest(req, deps) {
   }
   if (path.indexOf("/api/job-photos") === 0) return handlePhotoRoute(req, deps, employee, path);
   if ((req.method === "POST" || req.method === "GET") && path === "/api/jobs/locate") return locateJobs(req, deps);
+  if (path.indexOf("/api/tracker") === 0) return handleTrackerRoute(req, deps, employee, path);
   if (path.indexOf("/api/jobs") === 0) return handleJobsRoute(req, deps, employee, path);
   if (path.indexOf("/api/pto") === 0) return handlePtoRoute(req, deps, employee, path);
   return { status: 404, error: "not-found" };
@@ -2387,6 +2390,83 @@ function photoViewRequest(req, deps, employee) {
     tried.push("too-large-for-fallback");
   }
   return fail("view", tried.join(",") || "preview-failed");
+}
+
+function publicTrackerItem(row) {
+  if (!row || !row.itemId) return null;
+  return {
+    itemId: String(row.itemId),
+    jobId: String(row.jobId || ""),
+    text: String(row.text || ""),
+    category: String(row.category || ""),
+    status: row.status === "done" ? "done" : "open",
+    note: String(row.note || ""),
+    addedBy: String(row.addedBy || ""),
+    addedByName: String(row.addedByName || ""),
+    addedAt: String(row.addedAt || ""),
+    updatedAt: String(row.updatedAt || ""),
+    doneBy: String(row.doneBy || ""),
+    doneAt: String(row.doneAt || "")
+  };
+}
+
+function handleTrackerRoute(req, deps, employee, path) {
+  if (!deps.listTracker || !deps.saveTracker) return { status: 503, error: "tracker-not-ready" };
+  var rows = deps.listTracker() || [];
+  if ((req.method === "GET" || req.method === "POST") && path === "/api/tracker") {
+    var jobId = String((req.body && req.body.jobId) || "");
+    var items = rows.map(publicTrackerItem).filter(function (item) { return item && (!jobId || item.jobId === jobId); });
+    return { status: 200, ok: true, items: items };
+  }
+  if (req.method === "POST" && path === "/api/tracker/add") {
+    var addJob = String((req.body && req.body.jobId) || "");
+    var text = String((req.body && req.body.text) || "").replace(/\s+/g, " ").trim().slice(0, 200);
+    var category = String((req.body && req.body.category) || "").trim();
+    var note = String((req.body && req.body.note) || "").trim().slice(0, 300);
+    if (!addJob) return { status: 400, error: "job-required" };
+    if (!text) return { status: 400, error: "text-required" };
+    if (category && !TRACKER_CATEGORIES[category]) return { status: 400, error: "bad-category" };
+    var now = new Date().toISOString();
+    var item = {
+      itemId: "trk_" + String(new Date().getTime()) + "_" + String(Math.floor(Math.random() * 100000)),
+      jobId: addJob,
+      text: text,
+      category: category,
+      status: "open",
+      note: note,
+      addedBy: employee.employeeId,
+      addedByName: employee.name || "",
+      addedAt: now,
+      updatedAt: now,
+      doneBy: "",
+      doneAt: ""
+    };
+    rows.push(item);
+    deps.saveTracker(rows);
+    return { status: 200, ok: true, item: publicTrackerItem(item) };
+  }
+  if (req.method === "POST" && path === "/api/tracker/status") {
+    var itemId = String((req.body && req.body.itemId) || "");
+    var status = (req.body && req.body.status) === "done" ? "done" : ((req.body && req.body.status) === "open" ? "open" : "");
+    if (!itemId || !status) return { status: 400, error: "status-required" };
+    var found = null;
+    for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].itemId === itemId) found = rows[i];
+    if (!found) return { status: 404, error: "unknown-item" };
+    var stamp = new Date().toISOString();
+    found.status = status;
+    found.updatedAt = stamp;
+    if (status === "done") {
+      found.doneBy = employee.name || employee.employeeId;
+      found.doneAt = stamp;
+    } else {
+      found.doneBy = "";
+      found.doneAt = "";
+    }
+    if (req.body && typeof req.body.note === "string") found.note = String(req.body.note).trim().slice(0, 300);
+    deps.saveTracker(rows);
+    return { status: 200, ok: true, item: publicTrackerItem(found) };
+  }
+  return { status: 404, error: "not-found" };
 }
 
 function handleJobsRoute(req, deps, employee, path) {

@@ -1758,6 +1758,38 @@ test("the latest app version is public, and unset properties publish no update",
   assert.match(code, /LATEST_APP_URL/);
 });
 
+test("job tracker items are shared, can be checked off, and can be reopened", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory });
+  deps.data.tracker = [];
+  deps.listTracker = () => deps.data.tracker;
+  deps.saveTracker = (rows) => { deps.data.tracker = rows; };
+  const added = logic.handleRequest({
+    method: "POST", path: "/api/tracker/add", token: "ada-token-12345678",
+    body: { jobId: "job_ac", text: "Fire up the AC", category: "Startup/Fire-up", note: "Thermostat is in" }
+  }, deps);
+  assert.equal(added.status, 200);
+  assert.equal(added.item.text, "Fire up the AC");
+  assert.equal(added.item.status, "open");
+  assert.equal(added.item.addedByName, "Ada");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/tracker", token: "ada-token-12345678", body: { jobId: "job_ac" } }, deps);
+  assert.equal(listed.items.length, 1);
+  const done = logic.handleRequest({
+    method: "POST", path: "/api/tracker/status", token: "ada-token-12345678",
+    body: { itemId: added.item.itemId, status: "done" }
+  }, deps);
+  assert.equal(done.item.status, "done");
+  assert.equal(done.item.doneBy, "Ada");
+  const reopened = logic.handleRequest({
+    method: "POST", path: "/api/tracker/status", token: "ada-token-12345678",
+    body: { itemId: added.item.itemId, status: "open" }
+  }, deps);
+  assert.equal(reopened.item.status, "open");
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/tracker/add", token: "ada-token-12345678", body: { jobId: "job_ac", text: "" } }, deps).status, 400);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/tracker", token: "nope", body: {} }, deps).status, 401);
+  assert.equal(JSON.stringify(listed).includes("price"), false);
+});
+
 test("a request body that did not parse is a 400, never a fake sign-out", () => {
   const deps = { employees: () => [] };
   const bad = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "", body: { invalidJson: true } }, deps);

@@ -1,5 +1,6 @@
 import { unconfiguredBackend } from "./backend.js";
 import { APP_VERSION_CODE, openUpdateUrl, updateOffer } from "./app-update.js";
+import { TRACKER_CATEGORIES, clientChoices, itemsForJob, trackerJobs } from "./job-tracker.js";
 import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
@@ -994,6 +995,9 @@ function drawUnsafe() {
     </section>
     <section id="pto_panel" class="crew" hidden>
       ${guardHtml("PTO", () => ptoScreen())}
+    </section>
+    <section id="tracker_panel" class="crew" hidden>
+      ${guardHtml("Job Tracker", () => trackerScreenHtml())}
     </section>`;
   try {
   $on("tc_name").addEventListener("change", async () => {
@@ -1192,6 +1196,7 @@ function drawUnsafe() {
   }));
   } catch (err) { reportError("review buttons", err); }
   root.querySelectorAll("[data-app-reload]").forEach((button) => button.addEventListener("click", () => { try { location.reload(); } catch { /* ignore */ } }));
+  guardStep("job tracker", () => bindTracker());
   guardStep("job list", () => fillJobList());
   guardStep("clock", () => paintClock());
   if (punchFlash) {
@@ -1925,6 +1930,8 @@ function jobDetailHtml() {
     ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
     ${fileButton}
     ${safeSection("the bid scope", () => scopeView && scopeView.jobId === openJobId ? scopeHtml() : "")}
+    <h3>Left to do</h3>
+    ${safeSection("left to do", () => leftToDoHtml(openJobId))}
     <h3>Proposals</h3>
     ${safeSection("the proposals", () => proposalNote)}
     ${safeSection("the photos", () => photoStageHtml())}
@@ -2481,6 +2488,7 @@ async function pickScopeJob(jobId) {
   if (!openJobId) rememberJobList(jobId);
   else jobReturn.jobId = jobId;
   openJobId = jobId;
+  refreshTracker().catch(() => {});
   scopeView = null;
   scopeMessage = "Opening this job…";
   jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true };
@@ -2931,6 +2939,142 @@ function downloadPdf() {
 
 function downloadUnused() { photoManifest(state.photos, state.employeeId); }
 
+let trackerItems = [];
+let trackerJobId = "";
+let trackerClient = "";
+let trackerMessage = "";
+let trackerBusy = false;
+let trackerQuiet = false;
+
+function leftToDoHtml(jobId) {
+  if (trackerMessage && !trackerItems.length) return "<p>" + esc(trackerMessage) + "</p>";
+  const open = itemsForJob(trackerItems, jobId, "open");
+  if (!open.length) return "<p>Nothing left on this job.</p>";
+  return open.map((item) => "<p><b>" + esc(item.text) + "</b>" + (item.category ? " · " + esc(item.category) : "") + (item.note ? "<br>" + esc(item.note) : "") + "</p>").join("")
+    + '<div class="actions"><button type="button" class="btn secondary" data-open-tracker="' + esc(jobId) + '">Open Job Tracker</button></div>';
+}
+
+function trackerItemHtml(item) {
+  const done = item.status === "done";
+  return '<div class="tracker-item"><div style="flex:1"><b>' + esc(item.text) + "</b>"
+    + (item.category ? '<div class="hint">' + esc(item.category) + "</div>" : "")
+    + (item.note ? "<div>" + esc(item.note) + "</div>" : "")
+    + '<div class="hint">' + esc(item.addedByName || "Crew") + (item.addedAt ? " · " + esc(String(item.addedAt).slice(0, 10)) : "") + "</div></div>"
+    + '<button type="button" class="btn secondary" data-tracker-status="' + esc(item.itemId) + '" data-next="' + (done ? "open" : "done") + '">' + (done ? "Reopen" : "Done") + "</button></div>";
+}
+
+function trackerScreenHtml() {
+  if (trackerJobId) {
+    const job = (jobs.jobs || []).find((item) => item.jobId === trackerJobId);
+    const open = itemsForJob(trackerItems, trackerJobId, "open");
+    const done = itemsForJob(trackerItems, trackerJobId, "done");
+    return `<div class="jobscreen-bar"><button type="button" class="btn secondary" id="tracker_back">← All jobs</button></div>
+      <section class="card"><h2>${esc((job && job.jobLabel) || "Job")}</h2>
+      <p class="hint">${esc((job && job.client) || "")}</p>
+      <p>${esc(trackerMessage)}</p>
+      <h3>Open</h3>
+      ${open.length ? open.map(trackerItemHtml).join("") : "<p>Nothing open.</p>"}
+      <details><summary>Done (${done.length})</summary>${done.length ? done.map(trackerItemHtml).join("") : "<p>No finished items.</p>"}</details>
+      <h3>Add an item</h3>
+      <div class="fields">
+        <div class="full"><label class="f" for="tracker_text">What is left</label><input class="t" id="tracker_text" placeholder="Fire up the AC"></div>
+        <div class="full"><label class="f" for="tracker_category">Category</label><select class="t" id="tracker_category"><option value="">No category</option>${TRACKER_CATEGORIES.map((name) => '<option value="' + esc(name) + '">' + esc(name) + "</option>").join("")}</select></div>
+        <div class="full"><label class="f" for="tracker_note">Note</label><input class="t" id="tracker_note" placeholder="Optional"></div>
+      </div>
+      <div class="actions"><button type="button" class="btn" id="tracker_add">Add item</button></div>
+      </section>`;
+  }
+  const rows = trackerJobs(jobs.jobs || [], trackerItems, trackerClient);
+  const choices = clientChoices(jobs.jobs || []);
+  return `<section class="card"><h2>Job Tracker</h2>
+    <p class="hint">What is still left on each active job. Everyone sees the same list.</p>
+    <p>${esc(trackerMessage)}</p>
+    <label class="f" for="tracker_client">Contractor or client</label>
+    <select class="t" id="tracker_client"><option value="">All</option>${choices.map((name) => '<option value="' + esc(name) + '"' + (trackerClient === name ? " selected" : "") + ">" + esc(name) + "</option>").join("")}</select>
+    <div style="margin-top:10px">${rows.length ? rows.map((job) => '<button type="button" class="tracker-job" data-tracker-job="' + esc(job.jobId) + '"><b>' + esc(job.jobLabel) + "</b>" + esc(job.client || "Homeowners") + " · " + job.open + (job.open === 1 ? " open item" : " open items") + "</button>").join("") : "<p>No active jobs.</p>"}</div>
+  </section>`;
+}
+
+async function refreshTracker() {
+  if (trackerBusy) return;
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    trackerMessage = "Connect the server to share what is left on each job.";
+    if (currentTab === "tracker" || (currentTab === "scope" && openJobId)) {
+      trackerQuiet = true;
+      draw();
+      show(currentTab);
+      trackerQuiet = false;
+    }
+    return;
+  }
+  trackerBusy = true;
+  try {
+    const remote = await callBackend("/api/tracker", {});
+    if (remote.signedOut) return;
+    if (!remote.ok || !remote.data || !Array.isArray(remote.data.items)) {
+      trackerMessage = "Job Tracker is not on the server yet.";
+      trackerItems = [];
+    } else {
+      trackerItems = remote.data.items;
+      trackerMessage = "";
+    }
+  } catch {
+    trackerMessage = "Could not load the Job Tracker. Try again when the phone is online.";
+  } finally {
+    trackerBusy = false;
+  }
+  if (currentTab === "tracker" || (currentTab === "scope" && openJobId)) {
+    trackerQuiet = true;
+    draw();
+    show(currentTab);
+    trackerQuiet = false;
+  }
+}
+
+function bindTracker() {
+  const client = $("tracker_client");
+  if (client) client.addEventListener("change", () => {
+    trackerClient = client.value;
+    draw();
+    show("tracker");
+  });
+  document.querySelectorAll("[data-tracker-job]").forEach((button) => button.addEventListener("click", () => {
+    trackerJobId = button.getAttribute("data-tracker-job") || "";
+    draw();
+    show("tracker");
+  }));
+  if ($("tracker_back")) $("tracker_back").addEventListener("click", () => {
+    trackerJobId = "";
+    draw();
+    show("tracker");
+  });
+  if ($("tracker_add")) $("tracker_add").addEventListener("click", async () => {
+    const text = ($("tracker_text") && $("tracker_text").value) || "";
+    const category = ($("tracker_category") && $("tracker_category").value) || "";
+    const note = ($("tracker_note") && $("tracker_note").value) || "";
+    const remote = await callBackend("/api/tracker/add", { jobId: trackerJobId, text, category, note });
+    if (!remote.ok || (remote.data && remote.data.error)) {
+      trackerMessage = "Could not add that item.";
+      draw();
+      show("tracker");
+      return;
+    }
+    await refreshTracker();
+  });
+  document.querySelectorAll("[data-tracker-status]").forEach((button) => button.addEventListener("click", async () => {
+    const remote = await callBackend("/api/tracker/status", { itemId: button.getAttribute("data-tracker-status"), status: button.getAttribute("data-next") });
+    if (!remote.ok) trackerMessage = "Could not update that item.";
+    await refreshTracker();
+  }));
+  document.querySelectorAll("[data-open-tracker]").forEach((button) => button.addEventListener("click", () => {
+    trackerJobId = button.getAttribute("data-open-tracker") || "";
+    show("tracker");
+    draw();
+    show("tracker");
+  }));
+}
+
 let currentTab = "materials";
 function show(tab) {
   currentTab = tab;
@@ -2941,14 +3085,16 @@ function show(tab) {
   const photos = $("photos_panel");
   const scope = $("scope_panel");
   const pto = $("pto_panel");
+  const tracker = $("tracker_panel");
   if (materials) materials.hidden = tab !== "materials";
   if (bar) bar.hidden = tab !== "materials";
   if (time) time.hidden = tab !== "timecards";
   if (photos) photos.hidden = tab !== "photos";
   if (scope) scope.hidden = tab !== "scope";
   if (pto) pto.hidden = tab !== "pto";
+  if (tracker) tracker.hidden = tab !== "tracker";
   if (label) {
-    const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker" };
+    const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker", tracker: "Job Tracker" };
     label.textContent = names[tab] || "Job Material List";
   }
   if (tab === "scope" && !scheduleLoaded) {
@@ -2959,6 +3105,7 @@ function show(tab) {
       show("scope");
     }).catch(() => {});
   }
+  if (tab === "tracker" && !trackerQuiet) refreshTracker().catch(() => {});
   if (tab === "pto" && !ptoQuiet) {
     ptoInitialLoading = true;
     syncPto().then(() => {

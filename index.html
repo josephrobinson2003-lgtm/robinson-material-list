@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Robinson Electrical">
 <meta name="description" content="Robinson Electrical materials, timecards, and job photos">
-<meta name="app-version" content="20261229c">
+<meta name="app-version" content="20261229d">
 <title>Robinson Electrical</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/holiday.css">
@@ -238,6 +238,12 @@ details.cat .badge.zero{background:#c9d2e0}
 .menu-filter input.t{min-height:48px;font-size:16px;padding:10px 12px}
 .menu-empty{display:none;padding:12px 14px 14px;color:var(--muted);font-size:14px}
 .menu-empty.show{display:block}
+#tracker_panel select.t,#tracker_panel input.t{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;min-height:48px}
+#tracker_panel .hint,#tracker_panel p{color:var(--text)}
+.tracker-job{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px}
+.tracker-job b{display:block}
+.tracker-item{display:flex;gap:8px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.tracker-item button{min-height:48px;min-width:88px}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
@@ -419,6 +425,7 @@ h3{margin:12px 0 6px;font-size:15px}
   <button type="button" class="apptab" data-tab="photos" aria-pressed="false">Job photos</button>
   <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Jobs</button>
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
+  <button type="button" class="apptab" data-tab="tracker" aria-pressed="false">Tracker</button>
 </nav>
 <main id="materials_panel">
 <div class="app-loading" id="materials_loading" role="status" aria-live="polite"></div>
@@ -908,7 +915,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261229c";
+var APP_VERSION = "20261229d";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };

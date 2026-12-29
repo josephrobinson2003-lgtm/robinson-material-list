@@ -9,7 +9,7 @@
  *   adminListEmployees    no values needed
  *   addJarred             creates Jarred with his October 27, 2025 policy
  *   setJarredPtoPolicy    sets that policy on the Jarred who already exists
- *   setLatestAppVersion   setLatestAppVersion(33, "1.10.16", "https://...") stores the phone update link
+ *   setLatestAppVersion   setLatestAppVersion(34, "1.10.17", "https://...") stores the phone update link
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
  *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
@@ -168,6 +168,8 @@ function liveDeps() {
     cache: scriptCacheDep_(),
     listJobs: function () { return readSheet_("Jobs", JOB_HEADERS); },
     saveJobs: function (rows) { saveJobs_(rows); },
+    listTracker: function () { return readTracker_(); },
+    saveTracker: function (rows) { saveTracker_(rows); },
     jobsCrewEdit: function () { return (scriptProperties_().getProperty("JOBS_CREW_EDIT") || "") === "yes"; },
     latestApp: function () {
       var props = scriptProperties_();
