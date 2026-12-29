@@ -1790,6 +1790,25 @@ test("job tracker items are shared, can be checked off, and can be reopened", ()
   assert.equal(JSON.stringify(listed).includes("price"), false);
 });
 
+test("Beaverton tracker seed adds each punch item once and can attach the missing job", () => {
+  const seed = logic.beavertonTrackerSeed();
+  assert.equal(seed.items.length, 23);
+  assert.equal(seed.items.some((item) => /Wire up the AC/.test(item.text)), true);
+  const first = logic.planBeavertonTrackerSeed([], [], "2026-12-29T00:00:00.000Z");
+  assert.equal(first.createdJob.address, "11879 Beaverton Dr, Bridgeton");
+  assert.equal(first.createdJob.client, "Scout Roe Construction");
+  assert.equal(first.createdJob.projectManager, "Terry Umphrey");
+  assert.equal(first.added.length, 23);
+  assert.equal(first.added.every((item) => item.status === "open" && item.jobId === first.job.jobId), true);
+  const again = logic.planBeavertonTrackerSeed([first.createdJob], first.added, "2026-12-30T00:00:00.000Z");
+  assert.equal(again.createdJob, null);
+  assert.equal(again.added.length, 0);
+  assert.equal(again.skipped, 23);
+  const file = JSON.parse(readFileSync(new URL("../../data/tracker-seed-beaverton.json", import.meta.url), "utf8"));
+  assert.equal(file.items.length, 23);
+  assert.equal(file.jobAddress, seed.jobAddress);
+});
+
 test("a request body that did not parse is a 400, never a fake sign-out", () => {
   const deps = { employees: () => [] };
   const bad = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "", body: { invalidJson: true } }, deps);

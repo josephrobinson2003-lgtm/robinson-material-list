@@ -2410,6 +2410,83 @@ function publicTrackerItem(row) {
   };
 }
 
+function beavertonTrackerSeed() {
+  return {
+    jobAddress: "11879 Beaverton Dr, Bridgeton",
+    client: "Scout Roe Construction",
+    projectManager: "Terry Umphrey",
+    fallbackJobId: "job_d7296113",
+    addedByName: "Joe",
+    items: [
+      { itemId: "trk_beaverton_01", text: "First floor: Plate out first floor", category: "Trim", note: "Some plates are on. The rest, including specialty plates, are in the cabinet with the remotes." },
+      { itemId: "trk_beaverton_02", text: "First floor: Island outlets", category: "Trim", note: "Overhang is on one side only. Place outlets accordingly." },
+      { itemId: "trk_beaverton_03", text: "First floor: Laundry room outlets", category: "Other", note: "2 new outlets and 1 existing outlet at cabinet height. Extras JR15526." },
+      { itemId: "trk_beaverton_04", text: "First floor: Laundry room can lights", category: "Other", note: "4 can lights. Extras JR15526." },
+      { itemId: "trk_beaverton_05", text: "First floor: Laundry/closet light with switch", category: "Other", note: "Extras JR15526." },
+      { itemId: "trk_beaverton_06", text: "First floor: Install tape light", category: "Other", note: "3 j-boxes and a non-dimmable transformer on a GFI. Materials arriving Jan 5-6." },
+      { itemId: "trk_beaverton_07", text: "First floor: Move fan from living room to dining room", category: "Other", note: "" },
+      { itemId: "trk_beaverton_08", text: "First floor: Hang dining room light", category: "Other", note: "Needs fan bolt." },
+      { itemId: "trk_beaverton_09", text: "First floor: Rehang master bath vanity light", category: "Other", note: "Box already raised and patched." },
+      { itemId: "trk_beaverton_10", text: "First floor: Kitchen sink light", category: "Waiting on others", note: "Hang after backsplash is tiled. Fixture from customer." },
+      { itemId: "trk_beaverton_11", text: "First floor: Disposal", category: "Waiting on others", note: "Not on site. Check for or bring disposal whip and hardwire when it arrives." },
+      { itemId: "trk_beaverton_12", text: "First floor: Thermostat", category: "Waiting on others", note: "Temp installed. Confirm HVAC handles thermostat and furnace wiring." },
+      { itemId: "trk_beaverton_13", text: "First floor: Garage sconces (2)", category: "Other", note: "OK to hammer drill onto brick." },
+      { itemId: "trk_beaverton_14", text: "First floor: Floodlight on garage soffit (switched)", category: "Waiting on others", note: "Mary buying her own." },
+      { itemId: "trk_beaverton_15", text: "First floor: Ask Mary whether bulbs are needed", category: "Waiting on others", note: "" },
+      { itemId: "trk_beaverton_16", text: "Basement: Install breakers in basement panel", category: "Other", note: "" },
+      { itemId: "trk_beaverton_17", text: "Basement: Label the panel", category: "Other", note: "Bring panel stickers." },
+      { itemId: "trk_beaverton_18", text: "Basement: Plate out basement", category: "Trim", note: "Unfinished area: 4 decor plates and 3 switch plates." },
+      { itemId: "trk_beaverton_19", text: "Basement: Basement bath sconces", category: "Waiting on others", note: "Hang 2 sconces once Terry's replacements arrive." },
+      { itemId: "trk_beaverton_20", text: "Basement: Disc light", category: "Other", note: "Joe bringing 12/30." },
+      { itemId: "trk_beaverton_21", text: "Basement: Rough in basement unfinished area", category: "Other", note: "" },
+      { itemId: "trk_beaverton_22", text: "Basement: Wire up the AC", category: "Startup/Fire-up", note: "" },
+      { itemId: "trk_beaverton_23", text: "Bring tomorrow (12/30)", category: "Other", note: "Disc light, 1 single-gang box, 1 GFI, 1 black outlet, panel stickers, 4 decor plates, 3 switch plates." }
+    ]
+  };
+}
+
+function planBeavertonTrackerSeed(jobs, trackerRows, now) {
+  var seed = beavertonTrackerSeed();
+  var job = null;
+  (jobs || []).forEach(function (row) {
+    if (row && /beaverton/i.test(String(row.address || ""))) job = row;
+  });
+  var createdJob = null;
+  if (!job) {
+    createdJob = {
+      jobId: seed.fallbackJobId,
+      address: seed.jobAddress,
+      client: seed.client,
+      projectManager: seed.projectManager,
+      status: "active",
+      createdAt: now,
+      updatedAt: now
+    };
+    job = createdJob;
+  }
+  var have = {};
+  (trackerRows || []).forEach(function (row) { if (row && row.itemId) have[row.itemId] = true; });
+  var added = [];
+  seed.items.forEach(function (item) {
+    if (have[item.itemId]) return;
+    added.push({
+      itemId: item.itemId,
+      jobId: job.jobId,
+      text: item.text,
+      category: item.category,
+      status: "open",
+      note: item.note || "",
+      addedBy: "owner",
+      addedByName: seed.addedByName,
+      addedAt: now,
+      updatedAt: now,
+      doneBy: "",
+      doneAt: ""
+    });
+  });
+  return { job: job, createdJob: createdJob, added: added, skipped: seed.items.length - added.length };
+}
+
 function handleTrackerRoute(req, deps, employee, path) {
   if (!deps.listTracker || !deps.saveTracker) return { status: 503, error: "tracker-not-ready" };
   var rows = deps.listTracker() || [];

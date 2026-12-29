@@ -10,6 +10,7 @@
  *   addJarred             creates Jarred with his October 27, 2025 policy
  *   setJarredPtoPolicy    sets that policy on the Jarred who already exists
  *   setLatestAppVersion   setLatestAppVersion(34, "1.10.17", "https://...") stores the phone update link
+ *   seedBeavertonTracker  loads the Beaverton left-to-do items after the Tracker tab exists. Run only after Joe approves the rollout.
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
  *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
@@ -417,6 +418,24 @@ function authCallback(request) {
   var service = microsoftService_();
   var ok = service.handleCallback(request);
   return HtmlService.createHtmlOutput(ok ? "Microsoft connected for Job Photos." : "Microsoft authorization failed.");
+}
+
+function seedBeavertonTracker() {
+  ensureSpreadsheet_();
+  var plan = planBeavertonTrackerSeed(readSheet_("Jobs", JOB_HEADERS), readTracker_(), new Date().toISOString());
+  if (plan.createdJob) {
+    var jobs = readSheet_("Jobs", JOB_HEADERS);
+    jobs.push(plan.createdJob);
+    saveJobs_(jobs);
+  }
+  if (plan.added.length) saveTracker_(readTracker_().concat(plan.added));
+  return reportAdmin("seedBeavertonTracker", {
+    ok: true,
+    name: plan.job.address,
+    employeeId: plan.job.jobId,
+    added: plan.added.length,
+    skipped: plan.skipped
+  });
 }
 
 function setLatestAppVersion(code, name, url) {
