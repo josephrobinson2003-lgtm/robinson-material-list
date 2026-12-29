@@ -9,6 +9,7 @@
  *   adminListEmployees    no values needed
  *   addJarred             creates Jarred with his October 27, 2025 policy
  *   setJarredPtoPolicy    sets that policy on the Jarred who already exists
+ *   setLatestAppVersion   setLatestAppVersion(33, "1.10.16", "https://...") stores the phone update link
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
  *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
@@ -168,6 +169,14 @@ function liveDeps() {
     listJobs: function () { return readSheet_("Jobs", JOB_HEADERS); },
     saveJobs: function (rows) { saveJobs_(rows); },
     jobsCrewEdit: function () { return (scriptProperties_().getProperty("JOBS_CREW_EDIT") || "") === "yes"; },
+    latestApp: function () {
+      var props = scriptProperties_();
+      return {
+        versionCode: props.getProperty("LATEST_APP_VERSION_CODE") || "",
+        versionName: props.getProperty("LATEST_APP_VERSION_NAME") || "",
+        url: props.getProperty("LATEST_APP_URL") || ""
+      };
+    },
     listProposalFiles: function () {
       if (!microsoftConfigured_()) return { ok: false, reason: "not-connected", files: [] };
       var proposalCache = null;
@@ -406,6 +415,16 @@ function authCallback(request) {
   var service = microsoftService_();
   var ok = service.handleCallback(request);
   return HtmlService.createHtmlOutput(ok ? "Microsoft connected for Job Photos." : "Microsoft authorization failed.");
+}
+
+function setLatestAppVersion(code, name, url) {
+  var saved = saveLatestAppVersion(code, name, url);
+  if (!saved.ok) return reportAdmin("setLatestAppVersion", saved);
+  var props = scriptProperties_();
+  props.setProperty("LATEST_APP_VERSION_CODE", String(saved.versionCode));
+  props.setProperty("LATEST_APP_VERSION_NAME", saved.versionName);
+  props.setProperty("LATEST_APP_URL", saved.url);
+  return reportAdmin("setLatestAppVersion", saved);
 }
 
 function addJarred() {

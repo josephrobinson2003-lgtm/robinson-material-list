@@ -2009,6 +2009,25 @@ function proposalTasksRequest_(req, deps, employee, jobs) {
   return Object.assign({ status: 200, ok: true, cache: "miss" }, pub);
 }
 
+function publicLatestApp(deps) {
+  var info = deps && typeof deps.latestApp === "function" ? deps.latestApp() : null;
+  var code = Number(info && info.versionCode);
+  var name = String((info && info.versionName) || "").trim().slice(0, 40);
+  var url = String((info && info.url) || "").trim();
+  if (!isFinite(code) || code <= 0 || !/^https:\/\//i.test(url)) return { status: 200, ok: true, update: null };
+  return { status: 200, ok: true, update: { versionCode: Math.round(code), versionName: name, url: url.slice(0, 500) } };
+}
+
+function saveLatestAppVersion(code, name, url) {
+  var versionCode = Number(code);
+  var versionName = String(name || "").trim();
+  var href = String(url || "").trim();
+  if (!isFinite(versionCode) || versionCode <= 0 || Math.round(versionCode) !== versionCode) return { ok: false, reason: "version-code" };
+  if (!versionName) return { ok: false, reason: "version-name" };
+  if (!/^https:\/\//i.test(href)) return { ok: false, reason: "https-url" };
+  return { ok: true, versionCode: versionCode, versionName: versionName.slice(0, 40), url: href.slice(0, 500) };
+}
+
 function handleRequest(req, deps) {
   var path = (req && req.path) || "/api/health";
   if (path.charAt(0) !== "/") path = "/" + path;
@@ -2016,6 +2035,7 @@ function handleRequest(req, deps) {
     var catalog = typeof CREW_CATALOG === "object" && CREW_CATALOG ? CREW_CATALOG : { version: "", menus: [] };
     return { status: 200, ok: true, catalog: catalog };
   }
+  if (path === "/api/app-version") return publicLatestApp(deps);
   if (path === "/api/health" || path === "/health" || path === "/api/theme") {
     var theme = deps && typeof deps.theme === "function" ? publicTheme(deps.theme()) : "auto";
     if (path === "/api/theme") return { status: 200, theme: theme };

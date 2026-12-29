@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Robinson Electrical">
 <meta name="description" content="Robinson Electrical materials, timecards, and job photos">
-<meta name="app-version" content="20261229b">
+<meta name="app-version" content="20261229c">
 <title>Robinson Electrical</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/holiday.css">
@@ -205,6 +205,8 @@ textarea.t{min-height:96px;resize:vertical}
 .orow input.t{flex:1;min-width:0;padding:10px}
 .orow input.q{width:72px;height:46px;text-align:center;font-size:18px;font-weight:600;border:1.5px solid #cfd6e2;border-radius:10px}
 .hint{font-size:13px;color:var(--muted);padding:2px 4px}
+.updatebar{display:block;width:100%;border:0;background:#FFC20E;color:#1F3864;font:inherit;font-weight:700;font-size:16px;min-height:52px;padding:12px 16px;text-align:center;touch-action:manipulation}
+.updatebar[hidden]{display:none}
 .notice{display:none;background:#fff8e1;border:1px solid #f0d78c;border-radius:12px;padding:12px 14px;margin:10px 0}
 .notice.show{display:block}
 .notice p{margin:0 0 10px;font-size:15px}
@@ -410,6 +412,7 @@ h3{margin:12px 0 6px;font-size:15px}
   <div class="sub">St. Louis, MO &middot; <a href="tel:+13145784050">314-578-4050</a></div>
   <div class="holiday-greet" id="holiday_greet" hidden></div>
 </header>
+<button type="button" class="updatebar" id="update_banner" hidden>Update available – tap to install</button>
 <nav class="apptabs" aria-label="Sections">
   <button type="button" class="apptab on" data-tab="materials" aria-pressed="true">Materials</button>
   <button type="button" class="apptab" data-tab="timecards" aria-pressed="false">Timecards</button>
@@ -905,7 +908,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261229b";
+var APP_VERSION = "20261229c";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };

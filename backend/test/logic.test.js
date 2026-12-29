@@ -1738,6 +1738,26 @@ test("the live script wires the preview helpers and never returns a link", () =>
 });
 
 
+test("the latest app version is public, and unset properties publish no update", () => {
+  const deps = memoryDeps({ employees: [] });
+  const empty = logic.handleRequest({ method: "POST", path: "/api/app-version", body: {} }, deps);
+  assert.equal(empty.status, 200);
+  assert.equal(empty.update, null);
+  deps.latestApp = () => ({ versionCode: "34", versionName: "1.10.17", url: "https://example.com/crew.apk" });
+  const ready = logic.handleRequest({ method: "GET", path: "/api/app-version", body: {} }, deps);
+  assert.equal(ready.status, 200);
+  assert.equal(ready.update.versionCode, 34);
+  assert.equal(ready.update.versionName, "1.10.17");
+  assert.equal(ready.update.url, "https://example.com/crew.apk");
+  assert.equal(logic.saveLatestAppVersion(34, "1.10.17", "https://example.com/crew.apk").ok, true);
+  assert.equal(logic.saveLatestAppVersion(0, "1.10.17", "https://example.com/crew.apk").ok, false);
+  assert.equal(logic.saveLatestAppVersion(34, "1.10.17", "http://example.com/crew.apk").reason, "https-url");
+  const code = readFileSync(new URL("../apps-script/Code.js", import.meta.url), "utf8");
+  assert.match(code, /function setLatestAppVersion\(code, name, url\)/);
+  assert.match(code, /LATEST_APP_VERSION_CODE/);
+  assert.match(code, /LATEST_APP_URL/);
+});
+
 test("a request body that did not parse is a 400, never a fake sign-out", () => {
   const deps = { employees: () => [] };
   const bad = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "", body: { invalidJson: true } }, deps);
