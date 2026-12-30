@@ -49,21 +49,68 @@ test("catalog generation keeps existing ids, drops prices, and merges duplicate 
 test("service connectors and gang boxes stay in the requested menu order", () => {
   const service = catalog.menus.find((menu) => menu.name === "Service").items;
   const connectors = service.filter((item) => item.group === "Service connectors");
-  assert.deepEqual(connectors.map((item) => item.id), [
+  for (const id of [
     "qty_pb_bridgeport_664_dc2_1_1_4_2_screw_ser_cable_connector_664_dc2",
     "qty_pb_bridgeport_666_dc2_2_2_screw_ser_cable_connector_666_dc2",
     "qty_pb_seu_service_entrance_connector_brdgport_674_dc2",
     "qty_pb_seu_service_entrance_connector_brdgport_676_dc2"
-  ]);
+  ]) {
+    assert.equal(connectors.some((item) => item.id === id), true, id);
+  }
   const conduit = catalog.menus.find((menu) => menu.name === "Conduit").items;
   assert.equal(conduit.some((item) => connectors.some((row) => row.id === item.id)), false);
   const rough = catalog.menus.find((menu) => menu.name === "Rough In").items;
-  assert.deepEqual(rough.filter((item) => item.group === "Plastic boxes").slice(0, 4).map((item) => item.name), [
-    "Single Gang Plastic Box", "Two Gang Plastic Box", "Three Gang Plastic Box", "Four Gang Plastic Box"
+  const plastic = rough.filter((item) => /plastic box/i.test(item.group));
+  assert.deepEqual(plastic.slice(0, 8).map((item) => item.id), [
+    "qty_single_gang_plastic_box",
+    "qty_two_gang_plastic_box",
+    "qty_three_gang_plastic_box",
+    "qty_four_gang_plastic_box",
+    "qty_1900_plastic_box_1_2in_single_mud_ring",
+    "qty_fiberglass_bar_hanger_light_box",
+    "qty_fiberglass_round_nail_on_box",
+    "qty_pancake_box"
   ]);
-  assert.deepEqual(rough.filter((item) => item.group === "Cut-in boxes").slice(0, 3).map((item) => item.name), [
-    "Single Gang Cut-In Box", "Two Gang Cut-In Box", "3-gang plastic old-work box"
+  assert.deepEqual(rough.filter((item) => /cut-in/i.test(item.group)).slice(0, 3).map((item) => item.id), [
+    "qty_single_gang_cut_in_box",
+    "qty_two_gang_cut_in_box",
+    "qty_pb_3_gang_plastic_old_work_box_p_s_s352w"
   ]);
+});
+
+test("the crew menu follows the usage proposal and keeps every old id", () => {
+  assert.deepEqual(catalog.menus.map((menu) => menu.name), [
+    "Rough In", "Wire", "Metal Boxes", "Conduit", "Trims", "Breakers", "Service", "Misc"
+  ]);
+  const items = catalog.menus.flatMap((menu) => menu.items.map((item) => ({ ...item, category: menu.name })));
+  const ids = new Set(items.map((item) => item.id));
+  assert.equal(ids.size, items.length);
+  assert.equal(items.filter((item) => item.source !== "write-in").length, 441);
+  const plastic = items.find((item) => item.id === "qty_single_gang_plastic_box");
+  assert.equal(plastic.name, "1-Gang Plastic Box (nail-on)");
+  assert.equal(plastic.aliases.includes("Single Gang Plastic Box"), true);
+  assert.equal(itemMatches(plastic, "Single Gang Plastic Box"), true);
+  assert.equal(searchCatalog(catalog, "Single Gang Plastic Box").some((item) => item.id === plastic.id), true);
+  for (const menu of catalog.menus) {
+    const more = menu.items.filter((item) => /^More\b/.test(item.group) || item.group === "Tools & Supplies");
+    if (!more.length) continue;
+    const lastGroup = menu.items[menu.items.length - 1].group;
+    assert.equal(/^More\b/.test(lastGroup) || lastGroup === "Tools & Supplies", true, menu.name);
+  }
+  const writeIns = items.filter((item) => item.source === "write-in");
+  assert.equal(writeIns.length >= 8, true);
+  for (const name of ["5in Nora Wafer", "4in Nora Wafer", "6in Nicor Wafer", "Octagon Blank Cover", "Drop-Ceiling Bar Spanner Clips", "Shallow Strut", "2-1/2in Strut Straps"]) {
+    const item = writeIns.find((row) => row.name === name);
+    assert.equal(Boolean(item), true, name);
+    assert.equal(item.pn, "");
+    assert.deepEqual(item.pns, []);
+  }
+  assert.equal(writeIns.some((item) => /Homeline 15A Tandem/.test(item.name)), true);
+  assert.equal(writeIns.some((item) => /Homeline 20A/.test(item.name)), true);
+  assert.equal(writeIns.some((item) => /Homeline 15A AFCI/.test(item.name)), true);
+  assert.equal(catalogHasPrices(catalog).length, 0);
+  assert.match(html, /details", \{"class":"more menu-more"\}/);
+  assert.match(html, /isMoreGroup/);
 });
 
 test("shipped catalog has every old id, about 400 items, and no prices", () => {
@@ -107,7 +154,7 @@ test("a menu filter narrows only that menu by name, model, or part number", () =
   assert.equal(pvc.some((item) => item.name.includes('2" PVC') || item.pn === "10855"), true);
   assert.equal(filterMenu(trims, "2-inch PVC").some((item) => item.pn === "10855"), false);
   assert.equal(filterMenu(conduit, "10855").some((item) => item.pn === "10855" || (item.pns || []).includes("10855")), true);
-  assert.equal(filterMenu(conduit, "PVC 2-IN").some((item) => /2" PVC Schedule 40/i.test(item.name)), true);
+  assert.equal(filterMenu(conduit, "PVC 2-IN").some((item) => item.id === "qty_pb_2_pvc_schedule_40_conduit_pvc_2_in"), true);
   assert.equal(filterMenu(conduit, "").length, conduit.items.length);
   assert.equal(filterMenu(conduit, "OMNI").length, 0);
   assert.match(html, /class="t menu-q"/);

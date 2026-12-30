@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 import { readWorkbook, rowsAsObjects } from "./xlsx-read.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const MENU_ORDER = ["Rough In", "Trims", "Breakers", "Conduit", "Metal Boxes", "Wire", "Misc", "Repair", "Service"];
+const MENU_ORDER = ["Rough In", "Wire", "Metal Boxes", "Conduit", "Trims", "Breakers", "Service", "Misc"];
 
 const CATEGORY_MENU = {
   "Plastic Boxes": "Rough In",

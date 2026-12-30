@@ -236,7 +236,10 @@ details.cat .badge.zero{background:#c9d2e0}
 #search_results .row .cat-tag{display:block}
 #search_results .search-head{margin:10px 0 0;font-size:13px;font-weight:700;letter-spacing:.5px;text-transform:uppercase;color:var(--blue);padding:0 4px}
 #search_empty{padding:14px;color:var(--muted)}
-.row.hide,.subgroup.hide{display:none}
+.row.hide,.subgroup.hide,details.menu-more.hide{display:none}
+details.menu-more{margin:0;border:0;border-radius:0;border-top:1px solid var(--line);background:#f7f9fc}
+details.menu-more>summary{padding:12px 14px;font-size:14px}
+details.menu-more .more-body{padding:0;background:#fff}
 .menu-filter{padding:10px 12px 8px;border-bottom:1px solid var(--line);background:#fbfcfe}
 .menu-filter input.t{min-height:48px;font-size:16px;padding:10px 12px}
 .menu-empty{display:none;padding:12px 14px 14px;color:var(--muted);font-size:14px}
@@ -920,7 +923,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261230b";
+var APP_VERSION = "20261231";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -1012,6 +1015,9 @@ function applyCatalog(data){
     CATS.push({name: menu.name, items: items});
   });
 }
+function isMoreGroup(name){
+  return /^More\b/.test(String(name || "")) || name === "Tools & Supplies";
+}
 function renderCatalog(){
   catsBox.innerHTML = "";
   searchBox.innerHTML = "";
@@ -1027,9 +1033,21 @@ function renderCatalog(){
     sec.appendChild(el("div", {"class":"menu-empty"}, "No items in this menu match."));
     if (!cat.items.length) sec.appendChild(el("div", {"class":"emptycat"}, "No items in this category yet."));
     var lastGroup = "";
+    var groupBox = sec;
     cat.items.forEach(function(it){
       if (it.group && it.group !== lastGroup){
-        sec.appendChild(el("div", {"class":"subgroup"}, esc(it.group)));
+        if (isMoreGroup(it.group)){
+          var more = el("details", {"class":"more menu-more"});
+          var moreSum = el("summary");
+          moreSum.textContent = it.group;
+          more.appendChild(moreSum);
+          groupBox = el("div", {"class":"more-body"});
+          more.appendChild(groupBox);
+          sec.appendChild(more);
+        } else {
+          groupBox = sec;
+          sec.appendChild(el("div", {"class":"subgroup"}, esc(it.group)));
+        }
         lastGroup = it.group;
       }
       var r = el("div", {"class":"row", "data-id": it.id, "data-cat": cat.name});
@@ -1037,8 +1055,8 @@ function renderCatalog(){
         '<div class="step"><button type="button" class="minus" data-d="-1" aria-label="Less '+esc(it.name)+'">&minus;</button>'+
         '<input type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="'+it.step+'" id="'+it.id+'" name="'+it.id+'" placeholder="0" aria-label="'+esc(it.name)+' quantity">'+
         '<button type="button" class="plus" data-d="1" aria-label="More '+esc(it.name)+'">+</button></div>';
-      sec.appendChild(r);
-      ITEM_HOME[it.id] = {parent: sec, next: null};
+      groupBox.appendChild(r);
+      ITEM_HOME[it.id] = {parent: groupBox, next: null};
     });
     catsBox.appendChild(sec);
   });
@@ -1061,11 +1079,12 @@ function restoreRows(){
       if (!row) return;
       row.classList.remove("hide");
       var home = ITEM_HOME[it.id];
+      var parent = (home && home.parent) || sec;
       if (home && home.nextId){
         var next = document.querySelector('.row[data-id="'+home.nextId+'"]');
-        if (next && next.parentNode === sec) sec.insertBefore(row, next);
-        else sec.appendChild(row);
-      } else sec.appendChild(row);
+        if (next && next.parentNode === parent) parent.insertBefore(row, next);
+        else parent.appendChild(row);
+      } else parent.appendChild(row);
     });
   });
 }
@@ -1093,11 +1112,18 @@ function applyMenuFilter(ci, query){
   Array.prototype.forEach.call(sec.querySelectorAll(".subgroup"), function(group){
     var node = group.nextElementSibling;
     var visible = false;
-    while (node && !node.classList.contains("subgroup")){
+    while (node && !node.classList.contains("subgroup") && !(node.classList && node.classList.contains("menu-more"))){
       if (node.classList.contains("row") && !node.classList.contains("hide")) visible = true;
       node = node.nextElementSibling;
     }
     group.classList.toggle("hide", !!String(q).trim() && !visible);
+  });
+  Array.prototype.forEach.call(sec.querySelectorAll("details.menu-more"), function(more){
+    var visible = !!more.querySelector(".row:not(.hide)");
+    var filtering = !!String(q).trim();
+    more.classList.toggle("hide", filtering && !visible);
+    if (filtering && visible) more.open = true;
+    if (!filtering) more.open = false;
   });
   var empty = sec.querySelector(".menu-empty");
   if (empty) empty.classList.toggle("show", !!String(q).trim() && shown === 0);
