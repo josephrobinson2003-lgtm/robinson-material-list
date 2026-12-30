@@ -1,0 +1,1798 @@
+{
+ "rows": [
+  {
+   "id": "qty_single_gang_plastic_box",
+   "name": "Single Gang Plastic Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 15,
+   "list_nums": [
+    1,
+    3,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    13,
+    14,
+    16,
+    17,
+    19,
+    21,
+    23
+   ],
+   "qty": 215,
+   "written": [
+    "Carlon 20 cu in single gang plastic boxes",
+    "Single Gang Plastic Box"
+   ]
+  },
+  {
+   "id": "qty_14_2_romex",
+   "name": "14-2 Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 11,
+   "list_nums": [
+    1,
+    6,
+    7,
+    9,
+    10,
+    13,
+    16,
+    17,
+    19,
+    21,
+    23
+   ],
+   "qty": 8050,
+   "written": [
+    "1000 ft roll 14-2",
+    "14-2",
+    "14-2 Romex"
+   ]
+  },
+  {
+   "id": "qty_12_2_romex",
+   "name": "12-2 Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 8,
+   "list_nums": [
+    1,
+    3,
+    8,
+    10,
+    11,
+    16,
+    21,
+    23
+   ],
+   "qty": 1975,
+   "written": [
+    "12-2",
+    "12-2 Romex"
+   ]
+  },
+  {
+   "id": "qty_single_gang_blank_cover",
+   "name": "Single Gang Blank Cover",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 8,
+   "list_nums": [
+    4,
+    6,
+    13,
+    15,
+    17,
+    20,
+    21,
+    22
+   ],
+   "qty": 15,
+   "written": [
+    "Single Gang Blank Cover",
+    "Single gang blank",
+    "Single gang blank cover plastic",
+    "Single gang blank plate",
+    "Single gang blanks"
+   ]
+  },
+  {
+   "id": "qty_5in_halo_can_light",
+   "name": "5in Halo Can Light",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    1,
+    7,
+    9,
+    10,
+    11,
+    21,
+    23
+   ],
+   "qty": 113,
+   "written": [
+    "5in Halo Can Light",
+    "5in Halo cans new construction"
+   ]
+  },
+  {
+   "id": "qty_tr_duplex_receptacle",
+   "name": "TR Duplex Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    3,
+    4,
+    5,
+    8,
+    13,
+    15,
+    20
+   ],
+   "qty": 64,
+   "written": [
+    "TR Duplex Receptacle"
+   ]
+  },
+  {
+   "id": "qty_stack_its_cable_stackers",
+   "name": "Stack-Its (cable stackers)",
+   "menu": "Rough In",
+   "group": "Staples and stackers",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    9,
+    10,
+    11,
+    13,
+    16,
+    21,
+    23
+   ],
+   "qty": 59,
+   "written": [
+    "Stack its",
+    "Stack-Its (cable stackers)",
+    "Stackets"
+   ]
+  },
+  {
+   "id": "qty_two_gang_plastic_box",
+   "name": "Two Gang Plastic Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    6,
+    9,
+    10,
+    13,
+    16,
+    21,
+    23
+   ],
+   "qty": 23,
+   "written": [
+    "Two Gang Plastic Box"
+   ]
+  },
+  {
+   "id": "qty_1900_plastic_box_1_2in_single_mud_ring",
+   "name": "1900 Plastic Box & 1/2in Single Mud Ring",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    9,
+    10,
+    16,
+    17,
+    19,
+    21,
+    23
+   ],
+   "qty": 14,
+   "written": [
+    "1900 Plastic Box & 1/2in Single Mud Ring"
+   ]
+  },
+  {
+   "id": "qty_tr_gfci_receptacle",
+   "name": "TR GFCI Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    2,
+    4,
+    8,
+    13,
+    15,
+    18,
+    20
+   ],
+   "qty": 9,
+   "written": [
+    "TR GFCI Receptacle"
+   ]
+  },
+  {
+   "id": "qty_three_gang_plastic_box",
+   "name": "Three Gang Plastic Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 7,
+   "list_nums": [
+    1,
+    9,
+    10,
+    11,
+    13,
+    17,
+    21
+   ],
+   "qty": 8,
+   "written": [
+    "3 gang plastic box",
+    "Three Gang Plastic Box"
+   ]
+  },
+  {
+   "id": "qty_14_3_romex",
+   "name": "14-3 Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 6,
+   "list_nums": [
+    4,
+    10,
+    15,
+    16,
+    17,
+    23
+   ],
+   "qty": 1150,
+   "written": [
+    "14-3 Romex"
+   ]
+  },
+  {
+   "id": "qty_duplex_receptacle_plate",
+   "name": "Duplex Receptacle Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 6,
+   "list_nums": [
+    2,
+    3,
+    4,
+    6,
+    15,
+    22
+   ],
+   "qty": 82,
+   "written": [
+    "Duplex Receptacle Plate"
+   ]
+  },
+  {
+   "id": "qty_single_gang_switch_plate",
+   "name": "Single Gang Switch Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 6,
+   "list_nums": [
+    3,
+    4,
+    6,
+    7,
+    15,
+    22
+   ],
+   "qty": 12,
+   "written": [
+    "Single Gang Switch Plate"
+   ]
+  },
+  {
+   "id": "qty_fiberglass_bar_hanger_light_box",
+   "name": "Fiberglass Bar Hanger Light Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 6,
+   "list_nums": [
+    6,
+    9,
+    10,
+    11,
+    17,
+    21
+   ],
+   "qty": 11,
+   "written": [
+    "Fiberglass Bar Hanger Light Box"
+   ]
+  },
+  {
+   "id": "qty_single_pole_toggle_switch",
+   "name": "Single Pole Toggle Switch",
+   "menu": "Trims",
+   "group": "Switches",
+   "unit": "ea",
+   "lists": 5,
+   "list_nums": [
+    3,
+    4,
+    7,
+    15,
+    18
+   ],
+   "qty": 18,
+   "written": [
+    "Single Pole Toggle Switch"
+   ]
+  },
+  {
+   "id": "qty_single_gang_cut_in_box",
+   "name": "Single Gang Cut-In Box",
+   "menu": "Rough In",
+   "group": "Cut-in boxes",
+   "unit": "ea",
+   "lists": 5,
+   "list_nums": [
+    1,
+    4,
+    10,
+    13,
+    16
+   ],
+   "qty": 10,
+   "written": [
+    "Single gang cut in box",
+    "Single gang cut-in",
+    "Single gang cutin",
+    "single gang cut in box"
+   ]
+  },
+  {
+   "id": "qty_pancake_box",
+   "name": "Pancake Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 5,
+   "list_nums": [
+    6,
+    10,
+    11,
+    13,
+    17
+   ],
+   "qty": 8,
+   "written": [
+    "Pancake Box"
+   ]
+  },
+  {
+   "id": "qty_milwaukee_staples_box_of_600",
+   "name": "Milwaukee Staples (Box of 600)",
+   "menu": "Rough In",
+   "group": "Staples and stackers",
+   "unit": "box",
+   "lists": 5,
+   "list_nums": [
+    6,
+    9,
+    10,
+    21,
+    23
+   ],
+   "qty": 5,
+   "written": [
+    "Milwaukee Staples (Box of 600)"
+   ]
+  },
+  {
+   "id": "qty_fiberglass_round_nail_on_box",
+   "name": "Fiberglass Round Nail-On Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    1,
+    9,
+    10,
+    19
+   ],
+   "qty": 11,
+   "written": [
+    "Fiberglass Round Nail-On Box",
+    "fiberglass round nail on"
+   ]
+  },
+  {
+   "id": "qty_two_gang_switch_plate",
+   "name": "Two Gang Switch Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    4,
+    6,
+    15,
+    22
+   ],
+   "qty": 11,
+   "written": [
+    "Two Gang Switch Plate"
+   ]
+  },
+  {
+   "id": "qty_decor_single_gang_plate",
+   "name": "Decor Single Gang Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    4,
+    13,
+    18,
+    22
+   ],
+   "qty": 10,
+   "written": [
+    "Decor Single Gang Plate"
+   ]
+  },
+  {
+   "id": "qty_fan_brace_box",
+   "name": "Fan Brace Box",
+   "menu": "Rough In",
+   "group": "Fans",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    10,
+    12,
+    21,
+    23
+   ],
+   "qty": 9,
+   "written": [
+    "Fan Brace Box"
+   ]
+  },
+  {
+   "id": "qty_three_gang_switch_plate",
+   "name": "Three Gang Switch Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    4,
+    15,
+    18,
+    22
+   ],
+   "qty": 6,
+   "written": [
+    "Three Gang Switch Plate"
+   ]
+  },
+  {
+   "id": "qty_110cfm_panasonic_fan",
+   "name": "110CFM Panasonic Fan",
+   "menu": "Rough In",
+   "group": "Fans",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    9,
+    10,
+    13,
+    21
+   ],
+   "qty": 5,
+   "written": [
+    "110CFM Panasonic Fan"
+   ]
+  },
+  {
+   "id": "qty_80cfm_panasonic_fan",
+   "name": "80CFM Panasonic Fan",
+   "menu": "Rough In",
+   "group": "Fans",
+   "unit": "ea",
+   "lists": 4,
+   "list_nums": [
+    1,
+    10,
+    11,
+    23
+   ],
+   "qty": 4,
+   "written": [
+    "80 cfm panasomic bath fan",
+    "80CFM Panasonic Fan"
+   ]
+  },
+  {
+   "id": "qty_omni_wire",
+   "name": "Omni-Wire",
+   "menu": "Wire",
+   "group": "Low voltage",
+   "unit": "ft",
+   "lists": 3,
+   "list_nums": [
+    10,
+    21,
+    23
+   ],
+   "qty": 255,
+   "written": [
+    "Omni-Wire",
+    "Omni-wire (tape)"
+   ]
+  },
+  {
+   "id": "qty_5_6in_halo_can_trim",
+   "name": "5/6in Halo Can Trim",
+   "menu": "Trims",
+   "group": "Lights and fixtures",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    7,
+    15,
+    22
+   ],
+   "qty": 48,
+   "written": [
+    "5/6in Halo Can Trim"
+   ]
+  },
+  {
+   "id": "qty_purple_wire_nuts",
+   "name": "Purple Wire Nuts",
+   "menu": "Misc",
+   "group": "Connectors",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    4,
+    7,
+    11
+   ],
+   "qty": 20,
+   "written": [
+    "Purple Wire Nuts"
+   ]
+  },
+  {
+   "id": "qty_3_way_toggle_switch",
+   "name": "3-Way Toggle Switch",
+   "menu": "Trims",
+   "group": "Switches",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    4,
+    6,
+    15
+   ],
+   "qty": 11,
+   "written": [
+    "3-Way Toggle Switch"
+   ]
+  },
+  {
+   "id": "qty_kidde_smoke_detector",
+   "name": "Kidde Smoke Detector",
+   "menu": "Trims",
+   "group": "Smoke and CO",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    4,
+    15,
+    20
+   ],
+   "qty": 10,
+   "written": [
+    "Kidde Smoke Detector"
+   ]
+  },
+  {
+   "id": "qty_toggle_dimmer_switch",
+   "name": "Toggle Dimmer Switch",
+   "menu": "Trims",
+   "group": "Dimmers",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    4,
+    6,
+    15
+   ],
+   "qty": 10,
+   "written": [
+    "Toggle Dimmer Switch"
+   ]
+  },
+  {
+   "id": "qty_15amp_single",
+   "name": "15Amp Single",
+   "menu": "Breakers",
+   "group": "Single-pole",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    6,
+    15,
+    20
+   ],
+   "qty": 9,
+   "written": [
+    "15Amp Single"
+   ]
+  },
+  {
+   "id": "qty_kidde_smoke_co_combo",
+   "name": "Kidde Smoke/CO Combo",
+   "menu": "Trims",
+   "group": "Smoke and CO",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    4,
+    15,
+    20
+   ],
+   "qty": 7,
+   "written": [
+    "Kidde Smoke/CO Combo"
+   ]
+  },
+  {
+   "id": "qty_single_gang_bubble_cover",
+   "name": "Single Gang Bubble Cover",
+   "menu": "Misc",
+   "group": "Misc",
+   "unit": "ea",
+   "lists": 3,
+   "list_nums": [
+    5,
+    8,
+    20
+   ],
+   "qty": 4,
+   "written": [
+    "Bubble cover",
+    "Single Gang Bubble Cover"
+   ]
+  },
+  {
+   "id": "qty_12_3_romex",
+   "name": "12-3 Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 2,
+   "list_nums": [
+    21,
+    23
+   ],
+   "qty": 50,
+   "written": [
+    "12-3 Romex"
+   ]
+  },
+  {
+   "id": "qty_wafer_flat_bracket",
+   "name": "Wafer Flat Bracket",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    1,
+    6
+   ],
+   "qty": 22,
+   "written": [
+    "Wafer Flat Bracket",
+    "wafer brackers"
+   ]
+  },
+  {
+   "id": "qty_1_2in_emt",
+   "name": "1/2in EMT",
+   "menu": "Conduit",
+   "group": "EMT fittings",
+   "unit": "ft",
+   "lists": 2,
+   "list_nums": [
+    3,
+    16
+   ],
+   "qty": 21,
+   "written": [
+    "1/2\" emt",
+    "1/2in EMT"
+   ]
+  },
+  {
+   "id": "qty_kidde_wireless_smoke_detector",
+   "name": "Kidde Wireless Smoke Detector",
+   "menu": "Trims",
+   "group": "Smoke and CO",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    15,
+    20
+   ],
+   "qty": 8,
+   "written": [
+    "Kidde Wireless Smoke Detector"
+   ]
+  },
+  {
+   "id": "qty_20amp_single",
+   "name": "20Amp Single",
+   "menu": "Breakers",
+   "group": "Single-pole",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    8,
+    15
+   ],
+   "qty": 7,
+   "written": [
+    "20Amp Single"
+   ]
+  },
+  {
+   "id": "qty_deep_handy_box",
+   "name": "Deep Handy Box",
+   "menu": "Metal Boxes",
+   "group": "Handy and device boxes",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    19,
+    20
+   ],
+   "qty": 7,
+   "written": [
+    "Deep Handy Box"
+   ]
+  },
+  {
+   "id": "qty_single_gang_bell_box",
+   "name": "Single Gang Bell Box",
+   "menu": "Metal Boxes",
+   "group": "Weatherproof",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    5,
+    16
+   ],
+   "qty": 4,
+   "written": [
+    "Single Gang Bell Box"
+   ]
+  },
+  {
+   "id": "qty_keyless_fixture",
+   "name": "Keyless Fixture",
+   "menu": "Trims",
+   "group": "Lights and fixtures",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    4,
+    20
+   ],
+   "qty": 3,
+   "written": [
+    "Keyless Fixture"
+   ]
+  },
+  {
+   "id": "qty_4in_wafer_can_light",
+   "name": "4in Wafer Can Light",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    6,
+    23
+   ],
+   "qty": 3,
+   "written": [
+    "4in Wafer Can Light"
+   ]
+  },
+  {
+   "id": "qty_15amp_afci",
+   "name": "15Amp AFCI",
+   "menu": "Breakers",
+   "group": "AFCI and GFCI",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    15,
+    20
+   ],
+   "qty": 3,
+   "written": [
+    "15Amp AFCI"
+   ]
+  },
+  {
+   "id": "qty_four_gang_plastic_box",
+   "name": "Four Gang Plastic Box",
+   "menu": "Rough In",
+   "group": "Plastic boxes",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    10,
+    23
+   ],
+   "qty": 2,
+   "written": [
+    "Four Gang Plastic Box"
+   ]
+  },
+  {
+   "id": "qty_two_gang_cut_in_box",
+   "name": "Two Gang Cut-In Box",
+   "menu": "Rough In",
+   "group": "Cut-in boxes",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    10,
+    17
+   ],
+   "qty": 2,
+   "written": [
+    "2 gang cut-in",
+    "Two Gang Cut-In Box"
+   ]
+  },
+  {
+   "id": "qty_kidde_wireless_bridge_unit",
+   "name": "Kidde Wireless Bridge Unit",
+   "menu": "Trims",
+   "group": "Smoke and CO",
+   "unit": "ea",
+   "lists": 2,
+   "list_nums": [
+    15,
+    20
+   ],
+   "qty": 2,
+   "written": [
+    "Kidde Wireless Bridge Unit"
+   ]
+  },
+  {
+   "id": "qty_pb_4_0_4_0_4_0_aluminum_urd_triplex_monmouth_urd_4_0_3_al_monmo",
+   "name": "4/0-4/0-4/0 aluminum URD triplex \"Monmouth\"",
+   "menu": "Wire",
+   "group": "Service cable",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 240,
+   "written": [
+    "WIRE 4/0-3-ALUM-UD MONMOUTH 240 feet"
+   ]
+  },
+  {
+   "id": "qty_8_2_nmb_romex",
+   "name": "8-2 NM-B Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    10
+   ],
+   "qty": 125,
+   "written": [
+    "8-2"
+   ]
+  },
+  {
+   "id": "qty_pb_bare_aluminum_wire_wire_alum",
+   "name": "bare aluminum wire",
+   "menu": "Wire",
+   "group": "Building wire",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 125,
+   "written": [
+    "bare aluminum wire"
+   ]
+  },
+  {
+   "id": "qty_18_3",
+   "name": "18-3",
+   "menu": "Wire",
+   "group": "Low voltage",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    9
+   ],
+   "qty": 50,
+   "written": [
+    "18-3"
+   ]
+  },
+  {
+   "id": "qty_pb_8_3_nm_b_romex_with_ground_nm_b_8_3_w_ground",
+   "name": "8/3 NM-B Romex with ground",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 50,
+   "written": [
+    "8/3 NM-B Romex with ground"
+   ]
+  },
+  {
+   "id": "qty_6_3_nmb_romex",
+   "name": "6-3 NM-B Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    11
+   ],
+   "qty": 40,
+   "written": [
+    "6-3"
+   ]
+  },
+  {
+   "id": "qty_pb_4_0_xhhw_aluminum_strand_wire_xhhw_4_0",
+   "name": "4/0 XHHW aluminum strand",
+   "menu": "Wire",
+   "group": "Building wire",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 25,
+   "written": [
+    "4\\0 XHHW Wire 25 feet"
+   ]
+  },
+  {
+   "id": "qty_10_3_romex",
+   "name": "10-3 Romex",
+   "menu": "Wire",
+   "group": "Romex",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 25,
+   "written": [
+    "10-3 Romex"
+   ]
+  },
+  {
+   "id": "qty_5_6in_halo_high_lumen_can_trim",
+   "name": "5/6in Halo High-Lumen Can Trim",
+   "menu": "Trims",
+   "group": "Lights and fixtures",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    4
+   ],
+   "qty": 22,
+   "written": [
+    "Halo 5\\6in high lumen trims"
+   ]
+  },
+  {
+   "id": "qty_6in_wafer_can_light",
+   "name": "6in Wafer Can Light",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    6
+   ],
+   "qty": 16,
+   "written": [
+    "6in Wafer Can Light"
+   ]
+  },
+  {
+   "id": "qty_tr_decor_receptacle",
+   "name": "TR Decor Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 14,
+   "written": [
+    "TR Decor Receptacle"
+   ]
+  },
+  {
+   "id": "qty_ungrounded_receptacle",
+   "name": "Ungrounded Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    2
+   ],
+   "qty": 13,
+   "written": [
+    "Ungrounded Receptacle"
+   ]
+  },
+  {
+   "id": "qty_pb_2_2_2_4_seu_aluminum_service_cable_wire_se_u_2_3",
+   "name": "2-2-2-4 SEU aluminum service cable",
+   "menu": "Wire",
+   "group": "Service cable",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 12,
+   "written": [
+    "2-2-2-4 SEU aluminum service cable"
+   ]
+  },
+  {
+   "id": "qty_1_2in_flexible_conduit",
+   "name": "1/2in Flexible Conduit",
+   "menu": "Conduit",
+   "group": "Flex and liquidtight",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    3
+   ],
+   "qty": 10,
+   "written": [
+    "1/2\" metallic flex (ft)"
+   ]
+  },
+  {
+   "id": "qty_5in_halo_cut_in_remodel_can",
+   "name": "5in Halo Cut-In / Remodel Can",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    10
+   ],
+   "qty": 8,
+   "written": [
+    "5in remodel can"
+   ]
+  },
+  {
+   "id": "qty_decor_single_pole_switch",
+   "name": "Decor Single Pole Switch",
+   "menu": "Trims",
+   "group": "Switches",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 6,
+   "written": [
+    "Decor Single Pole Switch"
+   ]
+  },
+  {
+   "id": "qty_1_2in_flexible_conduit_straight_connector",
+   "name": "1/2in Flexible Conduit Straight Connector",
+   "menu": "Conduit",
+   "group": "Fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    3
+   ],
+   "qty": 5,
+   "written": [
+    "1/2\" flex connectors"
+   ]
+  },
+  {
+   "id": "qty_1_2in_flexible_conduit_90_connector",
+   "name": "1/2in Flexible Conduit 90 Connector",
+   "menu": "Conduit",
+   "group": "Fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    5
+   ],
+   "qty": 3,
+   "written": [
+    "90degree half inch flex cons"
+   ]
+  },
+  {
+   "id": "qty_decor_dimmer_switch",
+   "name": "Decor Dimmer Switch",
+   "menu": "Trims",
+   "group": "Dimmers",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 3,
+   "written": [
+    "Decor Dimmer Switch"
+   ]
+  },
+  {
+   "id": "qty_decor_3_way_switch",
+   "name": "Decor 3-Way Switch",
+   "menu": "Trims",
+   "group": "Switches",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 3,
+   "written": [
+    "Decor 3-Way Switch"
+   ]
+  },
+  {
+   "id": "qty_4in_halo_can_light",
+   "name": "4in Halo Can Light",
+   "menu": "Rough In",
+   "group": "Cans and housings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    1
+   ],
+   "qty": 2,
+   "written": [
+    "4in Halo cans new construction"
+   ]
+  },
+  {
+   "id": "qty_4in_halo_can_trim",
+   "name": "4in Halo Can Trim",
+   "menu": "Trims",
+   "group": "Lights and fixtures",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    4
+   ],
+   "qty": 2,
+   "written": [
+    "Halo 4in Trim"
+   ]
+  },
+  {
+   "id": "qty_tr_wr_gfci_receptacle",
+   "name": "TR WR GFCI Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    5
+   ],
+   "qty": 2,
+   "written": [
+    "TR WR GFCI Receptacle"
+   ]
+  },
+  {
+   "id": "qty_octagon_box",
+   "name": "Octagon Box",
+   "menu": "Metal Boxes",
+   "group": "Square and octagon boxes",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    10
+   ],
+   "qty": 2,
+   "written": [
+    "Octagons"
+   ]
+  },
+  {
+   "id": "qty_broan_50_cfm_bath_fan",
+   "name": "Broan 50 CFM Bath Fan",
+   "menu": "Rough In",
+   "group": "Fans",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    12
+   ],
+   "qty": 2,
+   "written": [
+    "Broan bath fan"
+   ]
+  },
+  {
+   "id": "qty_pb_2_inch_pvc_terminal_adapter_carlon_e943j",
+   "name": "2-inch PVC terminal adapter",
+   "menu": "Conduit",
+   "group": "PVC fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 2,
+   "written": [
+    "2in pvc terminal adapter"
+   ]
+  },
+  {
+   "id": "qty_pb_2_inch_pvc_lb_carlon_e986j",
+   "name": "2-inch PVC LB",
+   "menu": "Conduit",
+   "group": "PVC fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 2,
+   "written": [
+    "2in Pvc LB"
+   ]
+  },
+  {
+   "id": "qty_screw_gun_bracket_24in",
+   "name": "Screw Gun Bracket 24in",
+   "menu": "Metal Boxes",
+   "group": "Square and octagon boxes",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 2,
+   "written": [
+    "24in drop ceiling bar spanner"
+   ]
+  },
+  {
+   "id": "qty_pb_seu_service_entrance_connector_brdgport_766_4",
+   "name": "SEU service-entrance connector \u00b7 BRDGPORT 766-4",
+   "menu": "Conduit",
+   "group": "Fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 2,
+   "written": [
+    "SEU service-entrance connector BRDGPORT 766-4"
+   ]
+  },
+  {
+   "id": "qty_pb_siemens_extra_neutral_lug_kit_4_2_0_sie_xtra_lug_4_2_0",
+   "name": "Siemens extra neutral lug kit #4-2/0",
+   "menu": "Misc",
+   "group": "Grounding",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 2,
+   "written": [
+    "Siemens extra neutral lug kit #4-2/0"
+   ]
+  },
+  {
+   "id": "qty_pb_water_pipe_ground_clamp_ilsco_dcgc_1",
+   "name": "water-pipe ground clamp",
+   "menu": "Misc",
+   "group": "Grounding",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 2,
+   "written": [
+    "water-pipe ground clamp"
+   ]
+  },
+  {
+   "id": "qty_pb_arlington_siding_mount_fan_light_box_arlington_flbrf101bl",
+   "name": "Arlington siding-mount fan/light box",
+   "menu": "Metal Boxes",
+   "group": "Weatherproof",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    3
+   ],
+   "qty": 1,
+   "written": [
+    "Siding box (light)"
+   ]
+  },
+  {
+   "id": "qty_1_2in_emt_connector",
+   "name": "1/2in EMT Connector",
+   "menu": "Conduit",
+   "group": "EMT fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    3
+   ],
+   "qty": 1,
+   "written": [
+    "1/2\" emt connectors"
+   ]
+  },
+  {
+   "id": "qty_pull_chain_fixture",
+   "name": "Pull-Chain Fixture",
+   "menu": "Trims",
+   "group": "Lights and fixtures",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    4
+   ],
+   "qty": 1,
+   "written": [
+    "Pull chain fixture"
+   ]
+  },
+  {
+   "id": "qty_dryer_range_stainless_steel_plate",
+   "name": "Dryer/Range Stainless Steel Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    11
+   ],
+   "qty": 1,
+   "written": [
+    "Dryer/Range Stainless Steel Plate"
+   ]
+  },
+  {
+   "id": "qty_4in_to_3in_adapter",
+   "name": "4in-to-3in Adapter",
+   "menu": "Misc",
+   "group": "Misc",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    11
+   ],
+   "qty": 1,
+   "written": [
+    "4\"-3\" adapter"
+   ]
+  },
+  {
+   "id": "qty_dryer_receptacle",
+   "name": "Dryer Receptacle",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    11
+   ],
+   "qty": 1,
+   "written": [
+    "3 prong dryer"
+   ]
+  },
+  {
+   "id": "qty_four_gang_switch_plate",
+   "name": "Four Gang Switch Plate",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    15
+   ],
+   "qty": 1,
+   "written": [
+    "Four Gang Switch Plate"
+   ]
+  },
+  {
+   "id": "qty_pb_combination_plate_3_toggle_1_duplex_white_covers_wall_plates",
+   "name": "Combination plate, 3 toggle + 1 duplex, white",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    15
+   ],
+   "qty": 1,
+   "written": [
+    "Switch switch switch outlet plate"
+   ]
+  },
+  {
+   "id": "qty_pb_round_blank_plate_white_covers_wall_plates",
+   "name": "Round blank plate, white",
+   "menu": "Trims",
+   "group": "Plates and covers",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    15
+   ],
+   "qty": 1,
+   "written": [
+    "Round white blank"
+   ]
+  },
+  {
+   "id": "qty_pb_15a_single_receptacle_white_p_s_5251w",
+   "name": "15A single receptacle, white",
+   "menu": "Trims",
+   "group": "Receptacles",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    15
+   ],
+   "qty": 1,
+   "written": [
+    "Simplex"
+   ]
+  },
+  {
+   "id": "qty_pb_weatherproof_blank_cover_p_s_wpb1",
+   "name": "weatherproof blank cover \u00b7 P&S WPB1",
+   "menu": "Metal Boxes",
+   "group": "Weatherproof",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    16
+   ],
+   "qty": 1,
+   "written": [
+    "Weatherproof single gang blank"
+   ]
+  },
+  {
+   "id": "qty_pb_square_d_homeline_20a_20a_tandem_breaker_breakers_disconnect",
+   "name": "Square D Homeline 20A/20A tandem breaker",
+   "menu": "Breakers",
+   "group": "Other brands",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    18
+   ],
+   "qty": 1,
+   "written": [
+    "Square D tandom 20"
+   ]
+  },
+  {
+   "id": "qty_pb_2_1_2_pvc_schedule_40_conduit_pvc_2_1_2",
+   "name": "2-1/2\" PVC Schedule 40 conduit",
+   "menu": "Conduit",
+   "group": "PVC conduit",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 1,
+   "written": [
+    "2 1\\2in pvc conduit"
+   ]
+  },
+  {
+   "id": "qty_pb_2_pvc_schedule_40_conduit_pvc_2_in",
+   "name": "2\" PVC Schedule 40 conduit",
+   "menu": "Conduit",
+   "group": "PVC conduit",
+   "unit": "ft",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 1,
+   "written": [
+    "2in pvc pipe"
+   ]
+  },
+  {
+   "id": "qty_pb_2_1_2_pvc_expansion_coupling_w_ta_pvc_2_1_2_e945kxl",
+   "name": "2-1/2\" PVC expansion coupling w/ TA",
+   "menu": "Conduit",
+   "group": "PVC fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 1,
+   "written": [
+    "NOTES: 2 1\\2in expansion joint"
+   ]
+  },
+  {
+   "id": "qty_pb_5_8_ground_rod_clamp_ilsco_cgrc_58",
+   "name": "5/8\" ground-rod clamp",
+   "menu": "Misc",
+   "group": "Grounding",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    19
+   ],
+   "qty": 1,
+   "written": [
+    "NOTES: Ground Rod connector or acorn"
+   ]
+  },
+  {
+   "id": "qty_kidde_wireless_smoke_co_combo",
+   "name": "Kidde Wireless Smoke/CO Combo",
+   "menu": "Trims",
+   "group": "Smoke and CO",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 1,
+   "written": [
+    "Kidde Wireless Smoke/CO Combo"
+   ]
+  },
+  {
+   "id": "qty_pb_bridgeport_1520_dc_1_2_offset_nipple_brdgport_1520_dc",
+   "name": "Bridgeport 1520-DC 1/2\" offset nipple",
+   "menu": "Conduit",
+   "group": "Fittings",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 1,
+   "written": [
+    "1/2\" offset nipple"
+   ]
+  },
+  {
+   "id": "qty_1_2in_ko_filler",
+   "name": "1/2\" KO filler",
+   "menu": "Repair",
+   "group": "Repair parts",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    20
+   ],
+   "qty": 1,
+   "written": [
+    "1/2\" Ko cover"
+   ]
+  },
+  {
+   "id": "qty_2_pole_100amp",
+   "name": "2 Pole 100Amp",
+   "menu": "Breakers",
+   "group": "Two-pole",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 1,
+   "written": [
+    "2 Pole 100Amp"
+   ]
+  },
+  {
+   "id": "qty_pb_siemens_sn2040l1125_sp_1ph_lc_ml_125a_al_si_sn2040l1125",
+   "name": "Siemens 125A main-lug loadcenter",
+   "menu": "Service",
+   "group": "Panels and loadcenters",
+   "unit": "ea",
+   "lists": 1,
+   "list_nums": [
+    23
+   ],
+   "qty": 1,
+   "written": [
+    "Siemens 125A main-lug loadcenter"
+   ]
+  }
+ ],
+ "unmatched": {
+  "Handy box": {
+   "lists": [
+    3
+   ],
+   "qty": 1
+  },
+  "Tandom 15amp square D homeline": {
+   "lists": [
+    4
+   ],
+   "qty": 2
+  },
+  "20amp breaker square D homeline": {
+   "lists": [
+    4
+   ],
+   "qty": 1
+  },
+  "Afci 15amp breaker homeline": {
+   "lists": [
+    4
+   ],
+   "qty": 1
+  },
+  "Single gang 3 hole bell box": {
+   "lists": [
+    8
+   ],
+   "qty": 1
+  },
+  "6in Nicor Wafer": {
+   "lists": [
+    15
+   ],
+   "qty": 9
+  },
+  "Led 4 foot light": {
+   "lists": [
+    15
+   ],
+   "qty": 4
+  },
+  "Round cutin": {
+   "lists": [
+    16
+   ],
+   "qty": 1
+  },
+  "NOTES: 200amp underground meter base": {
+   "lists": [
+    19
+   ],
+   "qty": 1
+  },
+  "NOTES: ground bridge": {
+   "lists": [
+    19
+   ],
+   "qty": 1
+  },
+  "NOTES: 25 feet #6 bare ground wire": {
+   "lists": [
+    19
+   ],
+   "qty": 25
+  },
+  "NOTES: 2 1\\2in strut straps": {
+   "lists": [
+    19
+   ],
+   "qty": 2
+  },
+  "NOTES: shallow strut": {
+   "lists": [
+    19
+   ],
+   "qty": 1
+  },
+  "5in Nora Wafer": {
+   "lists": [
+    20
+   ],
+   "qty": 19
+  },
+  "4in Nora wafer": {
+   "lists": [
+    20
+   ],
+   "qty": 1
+  },
+  "Drop ceiling bar spanner clips": {
+   "lists": [
+    20
+   ],
+   "qty": 2
+  },
+  "Octagon blank": {
+   "lists": [
+    22
+   ],
+   "qty": 4
+  }
+ }
+}

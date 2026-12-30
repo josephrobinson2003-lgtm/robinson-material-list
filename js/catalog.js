@@ -1,7 +1,7 @@
 /** Crew material catalog helpers. Names, units, models, and part numbers only. */
 
 export const CATALOG_CACHE_KEY = "re_material_catalog_v1";
-export const MENU_ORDER = ["Rough In", "Trims", "Breakers", "Conduit", "Metal Boxes", "Wire", "Misc", "Repair", "Service"];
+export const MENU_ORDER = ["Rough In", "Wire", "Metal Boxes", "Conduit", "Trims", "Breakers", "Service", "Misc"];
 
 const PRICE_KEY = /(?:^|[^a-z])(cost|price|markup|margin|sell|bid)(?:$|[^a-z])/i;
 

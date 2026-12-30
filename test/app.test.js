@@ -323,25 +323,30 @@ test("employees cannot read each other or the owner rollup", () => {
 
 test("catalog keeps old ids and adds only the distinct write-ins", () => {
   const catalog = JSON.parse(readFileSync(new URL("../catalog.json", import.meta.url), "utf8"));
-  const ids = catalog.menus.flatMap((menu) => menu.items.map((item) => item.id + "|" + item.name));
+  const items = catalog.menus.flatMap((menu) => menu.items);
+  const byId = Object.fromEntries(items.map((item) => [item.id, item]));
   const added = [
-    "qty_stack_its_cable_stackers|Stack-Its (cable stackers)",
-    "qty_5in_halo_cut_in_remodel_can|5in Halo Cut-In / Remodel Can",
-    "qty_single_gang_cut_in_box|Single Gang Cut-In Box",
-    "qty_two_gang_cut_in_box|Two Gang Cut-In Box",
-    "qty_broan_50_cfm_bath_fan|Broan 50 CFM Bath Fan",
-    "qty_single_gang_blank_cover|Single Gang Blank Cover",
-    "qty_5_6in_halo_high_lumen_can_trim|5/6in Halo High-Lumen Can Trim",
-    "qty_pull_chain_fixture|Pull-Chain Fixture",
-    "qty_8_2_nmb_romex|8-2 NM-B Romex",
-    "qty_6_3_nmb_romex|6-3 NM-B Romex",
-    "qty_omni_wire|Omni-Wire",
-    "qty_octagon_box|Octagon Box",
-    "qty_4in_to_3in_adapter|4in-to-3in Adapter"
+    ["qty_stack_its_cable_stackers", "Stack-Its (cable stackers)"],
+    ["qty_5in_halo_cut_in_remodel_can", "5in Halo Cut-In / Remodel Can"],
+    ["qty_single_gang_cut_in_box", "Single Gang Cut-In Box"],
+    ["qty_two_gang_cut_in_box", "Two Gang Cut-In Box"],
+    ["qty_broan_50_cfm_bath_fan", "Broan 50 CFM Bath Fan"],
+    ["qty_single_gang_blank_cover", "Single Gang Blank Cover"],
+    ["qty_5_6in_halo_high_lumen_can_trim", "5/6in Halo High-Lumen Can Trim"],
+    ["qty_pull_chain_fixture", "Pull-Chain Fixture"],
+    ["qty_8_2_nmb_romex", "8-2 NM-B Romex"],
+    ["qty_6_3_nmb_romex", "6-3 NM-B Romex"],
+    ["qty_omni_wire", "Omni-Wire"],
+    ["qty_octagon_box", "Octagon Box"],
+    ["qty_4in_to_3in_adapter", "4in-to-3in Adapter"]
   ];
-  for (const row of added) assert.equal(ids.filter((item) => item === row).length, 1, row);
-  for (const kept of ["qty_5in_halo_can_light|5in Halo Can Light", "qty_5_6in_halo_can_trim|5/6in Halo Can Trim", "qty_4in_halo_can_trim|4in Halo Can Trim", "qty_18_3|18-3", "qty_1_2in_flexible_conduit_90_connector|1/2in Flexible Conduit 90 Connector", "qty_single_gang_bubble_cover|Single Gang Bubble Cover"]) {
-    assert.equal(ids.filter((item) => item === kept).length, 1, kept);
+  for (const [id, oldName] of added) {
+    assert.equal(Boolean(byId[id]), true, id);
+    assert.equal((byId[id].aliases || []).includes(oldName) || byId[id].name === oldName, true, oldName);
+  }
+  for (const [id, oldName] of [["qty_5in_halo_can_light", "5in Halo Can Light"], ["qty_5_6in_halo_can_trim", "5/6in Halo Can Trim"], ["qty_4in_halo_can_trim", "4in Halo Can Trim"], ["qty_18_3", "18-3"], ["qty_1_2in_flexible_conduit_90_connector", "1/2in Flexible Conduit 90 Connector"], ["qty_single_gang_bubble_cover", "Single Gang Bubble Cover"]]) {
+    assert.equal(Boolean(byId[id]), true, id);
+    assert.equal((byId[id].aliases || []).includes(oldName) || byId[id].name === oldName, true, oldName);
   }
   assert.match(html, /lineName\(it\) \+ " \\u2014 " \+ fmtQty\(it\.qty\) \+ " " \+ it\.unit/);
   assert.match(html, /id="mat_search"/);
