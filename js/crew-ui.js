@@ -4,7 +4,7 @@ import { TRACKER_CATEGORIES, clientChoices, itemsForJob, trackerJobs } from "./j
 import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
-import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
+import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure, telHref } from "./jobs.js";
 import { photoManifest, planPhoto, uploadPhoto, STAGES } from "./job-photos.js";
 import { contractorFolderForClient, jobFolderName } from "./photo-paths.js";
 import { photoServiceStatus } from "./photo-backend.js";
@@ -1143,6 +1143,7 @@ function drawUnsafe() {
   root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
   if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
+  if ($("job_detail_save")) $("job_detail_save").addEventListener("click", () => saveJobContacts());
   if ($("job_archive")) $("job_archive").addEventListener("click", () => archiveOpenJob());
   } catch (err) { reportError("jobs buttons", err); }
   try {
@@ -1918,6 +1919,7 @@ function jobDetailHtml() {
     const skel = () => "";
     return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${safeSection("job contacts", () => jobContactsHtml(job))}
     ${fileButton}
     ${loadingHtml({ label: "Loading…" })}
     ${skel()}
@@ -1925,6 +1927,7 @@ function jobDetailHtml() {
   }
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${safeSection("job contacts", () => jobContactsHtml(job))}
     ${jobDetail && jobDetail.updating ? updatingHintHtml() : ""}
     ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
     ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
@@ -1943,6 +1946,63 @@ function jobDetailHtml() {
     <h3>On the calendar</h3>
     ${safeSection("the calendar", () => visitHtml)}
   </section>`;
+}
+
+function phoneLine(label, phone) {
+  const href = telHref(phone);
+  const shown = phone ? esc(phone) : "—";
+  const value = href ? '<a href="' + esc(href) + '">' + shown + "</a>" : shown;
+  return "<p><b>" + esc(label) + "</b> " + value + "</p>";
+}
+
+function jobContactsHtml(job) {
+  if (!job) return "";
+  if (canEditJobs) {
+    return `<h3>Job contacts</h3>
+      <div class="fields">
+        <div class="full"><label class="f" for="job_detail_pm">Project manager</label><input class="t" id="job_detail_pm" autocomplete="off" value="${esc(job.projectManager || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_pm_phone">PM phone</label><input class="t" id="job_detail_pm_phone" type="tel" autocomplete="off" value="${esc(job.pmPhone || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_customer">Customer / homeowner</label><input class="t" id="job_detail_customer" autocomplete="off" value="${esc(job.customerName || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_customer_phone">Customer phone</label><input class="t" id="job_detail_customer_phone" type="tel" autocomplete="off" value="${esc(job.customerPhone || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_lockbox">Lock box code</label><input class="t" id="job_detail_lockbox" autocomplete="off" value="${esc(job.lockboxCode || "")}"></div>
+      </div>
+      <div class="actions"><button type="button" class="btn" id="job_detail_save">Save job details</button></div>
+      ${job.pmPhone && telHref(job.pmPhone) ? phoneLine("Call PM", job.pmPhone) : ""}
+      ${job.customerPhone && telHref(job.customerPhone) ? phoneLine("Call customer", job.customerPhone) : ""}
+      <p class="hint" id="job_detail_save_note">${esc(jobMessage || "")}</p>`;
+  }
+  return `<h3>Job contacts</h3>
+    <p><b>Project manager</b> ${esc(job.projectManager || "—")}</p>
+    ${phoneLine("PM phone", job.pmPhone)}
+    <p><b>Customer / homeowner</b> ${esc(job.customerName || "—")}</p>
+    ${phoneLine("Customer phone", job.customerPhone)}
+    <p><b>Lock box code</b> ${esc(job.lockboxCode || "—")}</p>`;
+}
+
+async function saveJobContacts() {
+  const job = (jobs.jobs || []).find((item) => item.jobId === openJobId);
+  if (!job) return;
+  const remote = await callBackend("/api/jobs/upsert", {
+    jobId: job.jobId,
+    address: job.jobLabel || "",
+    client: job.client || "",
+    projectManager: ($("job_detail_pm") && $("job_detail_pm").value || "").trim(),
+    pmPhone: ($("job_detail_pm_phone") && $("job_detail_pm_phone").value || "").trim(),
+    customerName: ($("job_detail_customer") && $("job_detail_customer").value || "").trim(),
+    customerPhone: ($("job_detail_customer_phone") && $("job_detail_customer_phone").value || "").trim(),
+    lockboxCode: ($("job_detail_lockbox") && $("job_detail_lockbox").value || "").trim()
+  });
+  if (remote.signedOut) return;
+  const error = remote.data && remote.data.error;
+  if (error === "owner-only") jobMessage = "Only Joe can change the job list.";
+  else if (error) jobMessage = "Those job details were not saved.";
+  else if (remote.data && remote.data.ok) {
+    jobMessage = "Job details saved.";
+    invalidateAllJobs();
+    await refreshSharedJobs();
+  } else jobMessage = "The server did not save those job details. Deploy the new backend first.";
+  draw();
+  show("scope");
 }
 
 function scheduleHtml() {

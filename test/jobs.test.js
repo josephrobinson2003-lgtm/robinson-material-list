@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { materialPayload } from "../js/device-config.js";
 import { jobIdForLabel } from "../js/ids.js";
-import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure } from "../js/jobs.js";
+import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure, telHref } from "../js/jobs.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
@@ -29,6 +29,10 @@ test("the materials form picks a shared job and can mark a list as trim", () => 
   assert.equal(materialPayload({ id: "L2", listKind: "tm", address: "1 Oak" }).listKind, "tm");
   assert.match(html, /T&amp;M \(to bill\)/);
   assert.match(html, />Jobs</);
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /Lock box code/);
+  assert.match(ui, /job_detail_save/);
+  assert.match(ui, /telHref/);
 });
 
 test("server jobs replace the same id and the materials picker uses that list", () => {
@@ -39,6 +43,10 @@ test("server jobs replace the same id and the materials picker uses that list", 
     address: "123 Main Street",
     client: "BluSky",
     projectManager: "Sam",
+    pmPhone: "314-555-0100",
+    customerName: "Mary",
+    customerPhone: "314-555-0199",
+    lockboxCode: "2468",
     status: "active"
   }, {
     jobId: "job_old",
@@ -51,6 +59,12 @@ test("server jobs replace the same id and the materials picker uses that list", 
   assert.equal(renamed.jobLabel, "123 Main Street");
   assert.equal(renamed.client, "BluSky");
   assert.equal(renamed.projectManager, "Sam");
+  assert.equal(renamed.pmPhone, "314-555-0100");
+  assert.equal(renamed.customerName, "Mary");
+  assert.equal(renamed.customerPhone, "314-555-0199");
+  assert.equal(renamed.lockboxCode, "2468");
+  assert.equal(telHref("314-555-0199"), "tel:3145550199");
+  assert.equal(telHref("call Mary"), "");
   assert.equal(renamed.source, "server");
   assert.equal(merged.jobs.some((job) => job.jobLabel === "Shop"), true);
   assert.equal(merged.jobs.some((job) => job.jobLabel === "Old Place"), false);

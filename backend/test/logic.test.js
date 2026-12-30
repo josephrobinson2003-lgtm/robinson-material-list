@@ -1790,6 +1790,54 @@ test("job tracker items are shared, can be checked off, and can be reopened", ()
   assert.equal(JSON.stringify(listed).includes("price"), false);
 });
 
+test("job contacts are additive, visible to crew, and kept when an older app saves the job", () => {
+  assert.equal(Array.prototype.join.call(logic.JOB_HEADERS, ","), "jobId,address,client,projectManager,status,createdAt,updatedAt,pmPhone,customerName,customerPhone,lockboxCode");
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const owner = logic.assignEmployeeRole(ada.directory, "Ada", "owner");
+  const deps = memoryDeps({ employees: owner.directory });
+  deps.listJobs = () => deps.data.jobs || [];
+  deps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  deps.jobsCrewEdit = () => false;
+  const created = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: {
+      address: "11879 Beaverton Dr, Bridgeton",
+      client: "Scout Roe Construction",
+      projectManager: "Terry Umphrey",
+      pmPhone: "314-555-0100",
+      customerName: "Mary",
+      customerPhone: "314-555-0199",
+      lockboxCode: "2468"
+    }
+  }, deps);
+  assert.equal(created.status, 200);
+  assert.equal(created.job.lockboxCode, "2468");
+  assert.equal(created.job.customerName, "Mary");
+  const renamed = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { jobId: created.job.jobId, address: "11879 Beaverton Dr, Bridgeton", client: "Scout Roe Construction", projectManager: "Terry Umphrey" }
+  }, deps);
+  assert.equal(renamed.job.pmPhone, "314-555-0100");
+  assert.equal(renamed.job.customerPhone, "314-555-0199");
+  assert.equal(renamed.job.lockboxCode, "2468");
+  const crew = logic.assignEmployeeRole(owner.directory, "Ada", "crew");
+  const crewDeps = memoryDeps({ employees: crew.directory });
+  crewDeps.listJobs = () => deps.data.jobs || [];
+  crewDeps.jobsCrewEdit = () => false;
+  const listed = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, crewDeps);
+  assert.equal(listed.canEdit, false);
+  assert.equal(listed.jobs[0].lockboxCode, "2468");
+  assert.equal(listed.jobs[0].customerName, "Mary");
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { jobId: created.job.jobId, lockboxCode: "0000" }
+  }, crewDeps);
+  assert.equal(denied.status, 403);
+  const oldRow = logic.publicJobRecord({ jobId: "job_old", address: "1 Oak", client: "PuroClean", projectManager: "", status: "active" });
+  assert.equal(oldRow.pmPhone, "");
+  assert.equal(oldRow.lockboxCode, "");
+});
+
 test("Beaverton tracker seed adds each punch item once and can attach the missing job", () => {
   const seed = logic.beavertonTrackerSeed();
   assert.equal(seed.items.length, 23);

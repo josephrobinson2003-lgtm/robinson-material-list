@@ -24,6 +24,15 @@ export function rememberJob(book, label, at = new Date().toISOString()) {
   return { book: { jobs }, job };
 }
 
+/** Digits and a leading plus, for a tap-to-call link. Empty when nothing dialable is left. */
+export function telHref(phone) {
+  const raw = String(phone || "").trim();
+  const plus = raw.charAt(0) === "+";
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 7) return "";
+  return "tel:" + (plus ? "+" : "") + digits;
+}
+
 export function publicJob(job) {
   const raw = job && job.status;
   const status = raw === "archived" ? "archived" : (raw === "filed" ? "filed" : "active");
@@ -33,6 +42,10 @@ export function publicJob(job) {
     firstSeenAt: job.firstSeenAt || "",
     client: job.client || "",
     projectManager: job.projectManager || "",
+    pmPhone: job.pmPhone || "",
+    customerName: job.customerName || "",
+    customerPhone: job.customerPhone || "",
+    lockboxCode: job.lockboxCode || "",
     status,
     source: job.source === "server" ? "server" : ""
   };
@@ -47,6 +60,10 @@ export function mergeServerJobs(book, serverJobs) {
     firstSeenAt: job.firstSeenAt || job.updatedAt || "",
     client: job.client || "",
     projectManager: job.projectManager || "",
+    pmPhone: job.pmPhone || "",
+    customerName: job.customerName || "",
+    customerPhone: job.customerPhone || "",
+    lockboxCode: job.lockboxCode || "",
     status: job.status,
     source: "server"
   }));

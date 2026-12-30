@@ -13,7 +13,8 @@ var MATERIAL_HEADERS = [
 
 var SCOPE_HEADERS = ["jobId", "address", "lat", "lng", "contractor", "tasksJson", "updatedAt"];
 
-var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt"];
+var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt", "pmPhone", "customerName", "customerPhone", "lockboxCode"];
+var JOB_TEXT_HEADERS = ["pmPhone", "customerPhone", "lockboxCode"];
 var TRACKER_HEADERS = ["itemId", "jobId", "text", "category", "status", "note", "addedBy", "addedByName", "addedAt", "updatedAt", "doneBy", "doneAt"];
 var TRACKER_CATEGORIES = { Trim: true, "Startup/Fire-up": true, Inspection: true, "Waiting on others": true, Other: true };
 
@@ -1368,6 +1369,15 @@ function latestMaterial(lists, jobId, kind) {
   return rows[0] || null;
 }
 
+function jobFieldText(value, max) {
+  return String(value == null ? "" : value).trim().replace(/\s+/g, " ").slice(0, max);
+}
+
+function keptJobField(input, key, found, max) {
+  if (input && Object.prototype.hasOwnProperty.call(input, key) && input[key] != null) return jobFieldText(input[key], max);
+  return jobFieldText(found && found[key], max);
+}
+
 function publicJobRecord(row) {
   if (!row) return null;
   var address = String(row.address || row.jobLabel || "").trim().replace(/\s+/g, " ");
@@ -1377,6 +1387,10 @@ function publicJobRecord(row) {
     jobLabel: address,
     client: String(row.client || "").slice(0, 120),
     projectManager: String(row.projectManager || "").slice(0, 120),
+    pmPhone: jobFieldText(row.pmPhone, 40),
+    customerName: jobFieldText(row.customerName, 120),
+    customerPhone: jobFieldText(row.customerPhone, 40),
+    lockboxCode: jobFieldText(row.lockboxCode, 40),
     status: row.status === "archived" ? "archived" : (row.status === "filed" ? "filed" : "active")
   };
 }
@@ -1402,6 +1416,10 @@ function upsertJobRecord(jobs, input, now) {
       address: address,
       client: input.client != null ? client : String(found.client || ""),
       projectManager: (input.projectManager != null || input.pm != null) ? pm : String(found.projectManager || ""),
+      pmPhone: keptJobField(input, "pmPhone", found, 40),
+      customerName: keptJobField(input, "customerName", found, 120),
+      customerPhone: keptJobField(input, "customerPhone", found, 40),
+      lockboxCode: keptJobField(input, "lockboxCode", found, 40),
       status: "active",
       createdAt: found.createdAt || now,
       updatedAt: now
@@ -1425,6 +1443,10 @@ function upsertJobRecord(jobs, input, now) {
     address: address,
     client: client,
     projectManager: pm,
+    pmPhone: keptJobField(input, "pmPhone", prior, 40),
+    customerName: keptJobField(input, "customerName", prior, 120),
+    customerPhone: keptJobField(input, "customerPhone", prior, 40),
+    lockboxCode: keptJobField(input, "lockboxCode", prior, 40),
     status: "active",
     createdAt: prior && prior.createdAt ? prior.createdAt : now,
     updatedAt: now

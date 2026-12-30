@@ -9,7 +9,7 @@
  *   adminListEmployees    no values needed
  *   addJarred             creates Jarred with his October 27, 2025 policy
  *   setJarredPtoPolicy    sets that policy on the Jarred who already exists
- *   setLatestAppVersion   setLatestAppVersion(34, "1.10.17", "https://...") stores the phone update link
+ *   setLatestAppVersion   setLatestAppVersion(35, "1.10.18", "https://...") stores the phone update link
  *   seedBeavertonTracker  loads the Beaverton left-to-do items after the Tracker tab exists. Run only after Joe approves the rollout.
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
