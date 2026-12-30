@@ -14,6 +14,7 @@ function ensureSpreadsheet_() {
   ensureTab_(book, "Scopes", SCOPE_HEADERS);
   ensureTab_(book, "Pto", PTO_HEADERS);
   ensureTab_(book, "Jobs", JOB_HEADERS);
+  ensureTab_(book, "Tracker", TRACKER_HEADERS);
   return book.getId();
 }
 
@@ -48,10 +49,22 @@ function ensureTab_(book, name, headers) {
   for (var h = 0; h < headers.length; h++) {
     if (!present[headers[h]]) missing.push(headers[h]);
   }
-  if (!missing.length) return;
-  var start = columnLetter_(used + 1);
-  var end = columnLetter_(used + missing.length);
-  sheet.getRange(start + "1:" + end + "1").setValues([missing]);
+  if (missing.length) {
+    var start = columnLetter_(used + 1);
+    var end = columnLetter_(used + missing.length);
+    sheet.getRange(start + "1:" + end + "1").setValues([missing]);
+  }
+  if (name === "Jobs") keepJobTextColumns_(sheet);
+}
+
+function keepJobTextColumns_(sheet) {
+  var width = Math.max(sheet.getLastColumn(), 1);
+  var head = sheet.getRange(1, 1, 1, width).getValues()[0];
+  var rows = Math.max(sheet.getMaxRows(), 1);
+  for (var i = 0; i < head.length; i++) {
+    if (JOB_TEXT_HEADERS.indexOf(String(head[i])) === -1) continue;
+    sheet.getRange(1, i + 1, rows, 1).setNumberFormat("@");
+  }
 }
 
 function openTab_(name, headers) {
@@ -136,6 +149,15 @@ function saveRows_(name, headers, rows) {
 
 function saveJobs_(rows) {
   saveRows_("Jobs", JOB_HEADERS, rows);
+  keepJobTextColumns_(openTab_("Jobs", JOB_HEADERS));
+}
+
+function readTracker_() {
+  return readSheet_("Tracker", TRACKER_HEADERS);
+}
+
+function saveTracker_(rows) {
+  saveRows_("Tracker", TRACKER_HEADERS, rows);
 }
 
 function readEmployees_() {

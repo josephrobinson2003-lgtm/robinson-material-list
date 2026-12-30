@@ -1,9 +1,10 @@
 import { unconfiguredBackend } from "./backend.js";
 import { APP_VERSION_CODE, openUpdateUrl, updateOffer } from "./app-update.js";
+import { TRACKER_CATEGORIES, clientChoices, itemsForJob, trackerJobs } from "./job-tracker.js";
 import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
 import { jobIdForLabel } from "./ids.js";
-import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure } from "./jobs.js";
+import { groupJobsByContractor, jobDetailNote, jobsForMaterials, loadJobBook, mergeServerJobs, rememberJob, saveJobBook, serverFailure, telHref } from "./jobs.js";
 import { photoManifest, planPhoto, uploadPhoto, STAGES } from "./job-photos.js";
 import { contractorFolderForClient, jobFolderName } from "./photo-paths.js";
 import { photoServiceStatus } from "./photo-backend.js";
@@ -234,6 +235,7 @@ export async function startCrewApp() {
   };
   window.RobinsonJobs = {
     idFor: jobIdForLabel,
+    list() { return jobsForMaterials(jobs, serverJobIds); },
     remember(label) {
       const result = rememberJob(jobs, label);
       jobs = result.book;
@@ -253,30 +255,28 @@ function fillJobList() {
   const list = $("shared_jobs");
   const visible = (jobs.jobs || []).filter((job) => job.status !== "archived");
   if (list) list.innerHTML = visible.map((job) => '<option value="' + esc(job.jobLabel) + '"></option>').join("");
-  const select = $("h_address");
-  if (!select || select.tagName !== "SELECT") return;
-  const previousId = select.value;
-  const previousOpt = select.selectedOptions && select.selectedOptions[0];
-  const previousAddress = previousId && previousOpt ? (previousOpt.getAttribute("data-address") || previousOpt.textContent || "") : "";
   const choices = jobsForMaterials(jobs, serverJobIds);
-  select.innerHTML = '<option value="">Choose a job</option>' + choices.map((job) => {
-    const extra = job.client ? " — " + job.client : "";
-    return '<option value="' + esc(job.jobId) + '" data-address="' + esc(job.jobLabel) + '">' + esc(job.jobLabel + extra) + "</option>";
-  }).join("");
-  if (previousId) select.value = previousId;
-  if (previousId && select.value === previousId) return;
-  const byAddress = Array.from(select.options).find((opt) => {
-    const addr = opt.getAttribute("data-address") || "";
-    return addr && (addr === previousAddress || addr === previousId);
-  });
-  if (byAddress) { select.value = byAddress.value; return; }
-  if (!previousId && !previousAddress) return;
-  const extra = document.createElement("option");
-  extra.value = previousId;
-  extra.textContent = previousAddress || previousId;
-  extra.setAttribute("data-address", previousAddress || "");
-  select.appendChild(extra);
-  select.value = previousId;
+  const pick = $("h_job_pick");
+  if (pick) {
+    const previous = pick.value;
+    pick.innerHTML = '<option value="">Or pick a listed job</option>' + choices.map((job) => {
+      const extra = job.client ? " — " + job.client : "";
+      return '<option value="' + esc(job.jobId) + '" data-address="' + esc(job.jobLabel) + '" data-client="' + esc(job.client || "") + '">' + esc(job.jobLabel + extra) + "</option>";
+    }).join("");
+    if (previous) pick.value = previous;
+  }
+  const contractor = $("h_contractor");
+  if (contractor) {
+    const previous = contractor.value;
+    const names = [];
+    choices.forEach((job) => {
+      const name = String(job.client || "").trim();
+      if (name && names.indexOf(name) === -1) names.push(name);
+    });
+    names.sort((a, b) => a.localeCompare(b));
+    contractor.innerHTML = '<option value="">Contractor, if you know it</option>' + names.map((name) => '<option value="' + esc(name) + '">' + esc(name) + "</option>").join("");
+    if (previous) contractor.value = previous;
+  }
 }
 
 function wireMaterials() {
@@ -287,7 +287,7 @@ async function refreshSharedJobs() {
   const config = readDeviceConfig(localStorage);
   if (!config.configured) return false;
   try {
-    const remote = await callBackend("/api/jobs", {});
+    const remote = await callBackend("/api/jobs", { includeProposals: true, includeArchived: true });
     if (!remote.ok || !remote.data || !Array.isArray(remote.data.jobs)) { jobsUpdating = false; clearUpdatingHints(); return false; }
     const signature = signatureOf(remote.data);
     const unchanged = !!listSignature && signature === listSignature;
@@ -296,7 +296,7 @@ async function refreshSharedJobs() {
     try { jobCache().putList(remote.data); } catch { /* the phone copy is only a speed-up */ }
     jobsUpdating = false;
     if (unchanged) { clearUpdatingHints(); return true; }
-    serverJobIds = remote.data.jobs.filter((job) => job.status !== "filed").map((job) => job.jobId);
+    serverJobIds = remote.data.jobs.filter((job) => job.status !== "filed" && job.status !== "proposal" && job.status !== "archived").map((job) => job.jobId);
     canEditJobs = remote.data.canEdit === true;
     jobs = mergeServerJobs(jobs, remote.data.jobs);
     saveJobBook(jobs);
@@ -322,7 +322,7 @@ function applyCachedJobList() {
     cache.pruneOtherUsers();
     const entry = cache.getList();
     if (!entry || !entry.data || !Array.isArray(entry.data.jobs)) return;
-    serverJobIds = entry.data.jobs.filter((job) => job.status !== "filed").map((job) => job.jobId);
+    serverJobIds = entry.data.jobs.filter((job) => job.status !== "filed" && job.status !== "proposal" && job.status !== "archived").map((job) => job.jobId);
     canEditJobs = entry.data.canEdit === true;
     jobs = mergeServerJobs(jobs, entry.data.jobs);
     listSignature = signatureOf(entry.data);
@@ -994,6 +994,9 @@ function drawUnsafe() {
     </section>
     <section id="pto_panel" class="crew" hidden>
       ${guardHtml("PTO", () => ptoScreen())}
+    </section>
+    <section id="tracker_panel" class="crew" hidden>
+      ${guardHtml("Job Tracker", () => trackerScreenHtml())}
     </section>`;
   try {
   $on("tc_name").addEventListener("change", async () => {
@@ -1128,6 +1131,9 @@ function drawUnsafe() {
   root.querySelectorAll("[data-proposal-retry]").forEach((button) => button.addEventListener("click", () => { fetchProposalTasks(); }));
   root.querySelectorAll("[data-file-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-file-job"), true)));
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
+  root.querySelectorAll("[data-accept-proposal]").forEach((button) => button.addEventListener("click", () => acceptProposal(button.getAttribute("data-accept-proposal"))));
+  root.querySelectorAll("[data-archive-job]").forEach((button) => button.addEventListener("click", () => archiveJob(button.getAttribute("data-archive-job"))));
+  root.querySelectorAll("[data-restore-job]").forEach((button) => button.addEventListener("click", () => restoreJob(button.getAttribute("data-restore-job"))));
   // Bound on the elements themselves, so a pick that finishes after a redraw still lands (a replaced input keeps its own listener).
   if ($("job_photo_files")) $("job_photo_files").addEventListener("change", (event) => onJobPhotosPicked(event.target));
   if ($("job_photo_stage")) $("job_photo_stage").addEventListener("change", (event) => { jobPhotoStage = event.target.value; });
@@ -1139,6 +1145,7 @@ function drawUnsafe() {
   root.querySelectorAll("[data-job-edit]").forEach((button) => button.addEventListener("click", () => fillJobEditor(button.getAttribute("data-job-edit"))));
   if ($("job_add")) $("job_add").addEventListener("click", () => submitJob(false));
   if ($("job_save")) $("job_save").addEventListener("click", () => submitJob(true));
+  if ($("job_detail_save")) $("job_detail_save").addEventListener("click", () => saveJobContacts());
   if ($("job_archive")) $("job_archive").addEventListener("click", () => archiveOpenJob());
   } catch (err) { reportError("jobs buttons", err); }
   try {
@@ -1192,6 +1199,7 @@ function drawUnsafe() {
   }));
   } catch (err) { reportError("review buttons", err); }
   root.querySelectorAll("[data-app-reload]").forEach((button) => button.addEventListener("click", () => { try { location.reload(); } catch { /* ignore */ } }));
+  guardStep("job tracker", () => bindTracker());
   guardStep("job list", () => fillJobList());
   guardStep("clock", () => paintClock());
   if (punchFlash) {
@@ -1736,6 +1744,7 @@ function jobListHtml() {
         <div id="scope_jobs">${jobButtons()}</div>
       </section>
       ${scheduleHtml()}
+      ${archivedJobsHtml()}
       ${canEditJobs ? jobEditorHtml() : ""}`;
 }
 
@@ -1750,6 +1759,16 @@ function jobsStillLoading() {
   return jobsLoading && !((jobs && jobs.jobs) || []).some((job) => job && job.status !== "archived");
 }
 
+function archivedJobsHtml() {
+  const rows = (jobs.jobs || []).filter((job) => job && job.status === "archived");
+  if (!rows.length) return "";
+  const body = rows.map((job) => {
+    const restore = canEditJobs ? '<button type="button" class="btn secondary" data-restore-job="' + esc(job.jobId) + '">Restore</button>' : "";
+    return '<div class="proposal-row"><button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + (job.client ? " — " + esc(job.client) : "") + "</button>" + restore + "</div>";
+  }).join("");
+  return '<details class="card" data-group="archived"><summary>Archived (' + rows.length + ")</summary>" + body + "</details>";
+}
+
 function jobButtons() {
   // serverJobIds is null until the server (or the saved copy) has answered: a phone that starts offline must still draw.
   const known = Array.isArray(serverJobIds) ? serverJobIds : [];
@@ -1759,15 +1778,23 @@ function jobButtons() {
   if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
   return groups.map((group) => {
     const remembered = jobReturn.groups.indexOf(group.folder) !== -1;
-    const holdsLast = !!jobReturn.jobId && group.active.concat(group.filed).some((job) => job.jobId === jobReturn.jobId);
+    const holdsLast = !!jobReturn.jobId && group.active.concat(group.proposals || [], group.filed).some((job) => job.jobId === jobReturn.jobId);
     const open = remembered || holdsLast;
     const pick = (job) => '<button type="button" class="listpick' + (job.jobId === jobReturn.jobId ? " current" : "") + '" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>";
+    const proposalPick = (job) => {
+      const bits = [job.proposalNumber, job.proposalAmount].filter(Boolean).join(" · ");
+      const actions = canEditJobs
+        ? '<div class="actions"><button type="button" class="btn" data-accept-proposal="' + esc(job.jobId) + '">Accept</button><button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">Archive</button></div>'
+        : "";
+      return '<div class="proposal-row"><button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '"><span class="tag">Proposal</span> ' + esc(job.jobLabel) + (bits ? "<br>" + esc(bits) : "") + "</button>" + actions + "</div>";
+    };
     const active = group.active.map(pick).join("") || "<p>No active jobs.</p>";
+    const proposals = (group.proposals || []).map(proposalPick).join("");
     const filedOpen = jobReturn.groups.indexOf(group.folder + "/filed") !== -1 || (!!jobReturn.jobId && group.filed.some((job) => job.jobId === jobReturn.jobId));
     const filed = group.filed.length
       ? '<details data-group="' + esc(group.folder + "/filed") + '"' + (filedOpen ? " open" : "") + '><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map(pick).join("") + "</details>"
       : "";
-    return '<details data-group="' + esc(group.folder) + '"' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + filed + "</details>";
+    return '<details data-group="' + esc(group.folder) + '"' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + proposals + filed + "</details>";
   }).join("");
 }
 
@@ -1899,9 +1926,13 @@ function jobDetailHtml() {
     ? tmFiles.map((file) => fileButtonHtml(file)).join("")
     : "<p>No T&amp;M file is in this job's folder yet.</p>";
   const fileButton = canEditJobs && job
-    ? (job.status === "filed"
-      ? '<div class="actions"><button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Unfile</button></div>'
-      : '<div class="actions"><button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button></div>')
+    ? (job.status === "archived"
+      ? '<div class="actions"><button type="button" class="btn" data-restore-job="' + esc(job.jobId) + '">Restore</button></div>'
+      : ((job.status === "proposal" ? '<div class="actions"><button type="button" class="btn" data-accept-proposal="' + esc(job.jobId) + '">Accept</button>' : '<div class="actions">')
+        + (job.status === "filed"
+          ? '<button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Unfile</button>'
+          : (job.status === "active" ? '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>' : ""))
+        + '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">Archive</button></div>'))
     : "";
   const visits = (scheduleView.matched || []).filter((row) => row.jobId === openJobId);
   const visitHtml = scheduleView.reason
@@ -1913,6 +1944,7 @@ function jobDetailHtml() {
     const skel = () => "";
     return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${safeSection("job contacts", () => jobContactsHtml(job))}
     ${fileButton}
     ${loadingHtml({ label: "Loading…" })}
     ${skel()}
@@ -1920,11 +1952,14 @@ function jobDetailHtml() {
   }
   return `<section class="card" id="job_detail_card"><h2>${esc(label)}</h2>
     <p class="hint">${esc((job && job.client) || "")}${job && job.projectManager ? " · PM " + esc(job.projectManager) : ""}</p>
+    ${safeSection("job contacts", () => jobContactsHtml(job))}
     ${jobDetail && jobDetail.updating ? updatingHintHtml() : ""}
     ${jobDetail && jobDetail.note ? '<p class="warn">' + esc(jobDetail.note) + "</p>" : ""}
     ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
     ${fileButton}
     ${safeSection("the bid scope", () => scopeView && scopeView.jobId === openJobId ? scopeHtml() : "")}
+    <h3>Left to do</h3>
+    ${safeSection("left to do", () => leftToDoHtml(openJobId))}
     <h3>Proposals</h3>
     ${safeSection("the proposals", () => proposalNote)}
     ${safeSection("the photos", () => photoStageHtml())}
@@ -1936,6 +1971,63 @@ function jobDetailHtml() {
     <h3>On the calendar</h3>
     ${safeSection("the calendar", () => visitHtml)}
   </section>`;
+}
+
+function phoneLine(label, phone) {
+  const href = telHref(phone);
+  const shown = phone ? esc(phone) : "—";
+  const value = href ? '<a href="' + esc(href) + '">' + shown + "</a>" : shown;
+  return "<p><b>" + esc(label) + "</b> " + value + "</p>";
+}
+
+function jobContactsHtml(job) {
+  if (!job) return "";
+  if (canEditJobs) {
+    return `<h3>Job contacts</h3>
+      <div class="fields">
+        <div class="full"><label class="f" for="job_detail_pm">Project manager</label><input class="t" id="job_detail_pm" autocomplete="off" value="${esc(job.projectManager || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_pm_phone">PM phone</label><input class="t" id="job_detail_pm_phone" type="tel" autocomplete="off" value="${esc(job.pmPhone || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_customer">Customer / homeowner</label><input class="t" id="job_detail_customer" autocomplete="off" value="${esc(job.customerName || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_customer_phone">Customer phone</label><input class="t" id="job_detail_customer_phone" type="tel" autocomplete="off" value="${esc(job.customerPhone || "")}"></div>
+        <div class="full"><label class="f" for="job_detail_lockbox">Lock box code</label><input class="t" id="job_detail_lockbox" autocomplete="off" value="${esc(job.lockboxCode || "")}"></div>
+      </div>
+      <div class="actions"><button type="button" class="btn" id="job_detail_save">Save job details</button></div>
+      ${job.pmPhone && telHref(job.pmPhone) ? phoneLine("Call PM", job.pmPhone) : ""}
+      ${job.customerPhone && telHref(job.customerPhone) ? phoneLine("Call customer", job.customerPhone) : ""}
+      <p class="hint" id="job_detail_save_note">${esc(jobMessage || "")}</p>`;
+  }
+  return `<h3>Job contacts</h3>
+    <p><b>Project manager</b> ${esc(job.projectManager || "—")}</p>
+    ${phoneLine("PM phone", job.pmPhone)}
+    <p><b>Customer / homeowner</b> ${esc(job.customerName || "—")}</p>
+    ${phoneLine("Customer phone", job.customerPhone)}
+    <p><b>Lock box code</b> ${esc(job.lockboxCode || "—")}</p>`;
+}
+
+async function saveJobContacts() {
+  const job = (jobs.jobs || []).find((item) => item.jobId === openJobId);
+  if (!job) return;
+  const remote = await callBackend("/api/jobs/upsert", {
+    jobId: job.jobId,
+    address: job.jobLabel || "",
+    client: job.client || "",
+    projectManager: ($("job_detail_pm") && $("job_detail_pm").value || "").trim(),
+    pmPhone: ($("job_detail_pm_phone") && $("job_detail_pm_phone").value || "").trim(),
+    customerName: ($("job_detail_customer") && $("job_detail_customer").value || "").trim(),
+    customerPhone: ($("job_detail_customer_phone") && $("job_detail_customer_phone").value || "").trim(),
+    lockboxCode: ($("job_detail_lockbox") && $("job_detail_lockbox").value || "").trim()
+  });
+  if (remote.signedOut) return;
+  const error = remote.data && remote.data.error;
+  if (error === "owner-only") jobMessage = "Only Joe can change the job list.";
+  else if (error) jobMessage = "Those job details were not saved.";
+  else if (remote.data && remote.data.ok) {
+    jobMessage = "Job details saved.";
+    invalidateAllJobs();
+    await refreshSharedJobs();
+  } else jobMessage = "The server did not save those job details. Deploy the new backend first.";
+  draw();
+  show("scope");
 }
 
 function scheduleHtml() {
@@ -1994,6 +2086,38 @@ async function submitJob(renaming) {
     invalidateAllJobs();
     await refreshSharedJobs();
   } else jobMessage = "The server did not save that job. Deploy the new backend first.";
+  draw();
+  show("scope");
+}
+
+async function acceptProposal(jobId) {
+  const job = (jobs.jobs || []).find((item) => item.jobId === jobId);
+  if (!job) return;
+  const remote = await callBackend("/api/jobs/upsert", { jobId, address: job.jobLabel, client: job.client || "", status: "active" });
+  if (remote.signedOut) return;
+  jobMessage = remote.data && remote.data.ok ? "Proposal accepted. It is now an active job." : "That proposal was not accepted.";
+  if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
+  draw();
+  show("scope");
+}
+
+async function archiveJob(jobId) {
+  if (!jobId) return;
+  const remote = await callBackend("/api/jobs/archive", { jobId });
+  if (remote.signedOut) return;
+  jobMessage = remote.data && remote.data.ok ? "Archived. It stays in Archived, and its lists, photos, and time stay attached." : "That job was not archived.";
+  if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
+  if (openJobId === jobId) openJobId = "";
+  draw();
+  show("scope");
+}
+
+async function restoreJob(jobId) {
+  if (!jobId) return;
+  const remote = await callBackend("/api/jobs/restore", { jobId });
+  if (remote.signedOut) return;
+  jobMessage = remote.data && remote.data.ok ? "Restored." : "That job was not restored.";
+  if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   draw();
   show("scope");
 }
@@ -2481,6 +2605,7 @@ async function pickScopeJob(jobId) {
   if (!openJobId) rememberJobList(jobId);
   else jobReturn.jobId = jobId;
   openJobId = jobId;
+  refreshTracker().catch(() => {});
   scopeView = null;
   scopeMessage = "Opening this job…";
   jobDetail = { jobId, lists: [], files: [], note: "", proposalReason: "", listsFailed: false, loading: true };
@@ -2931,6 +3056,142 @@ function downloadPdf() {
 
 function downloadUnused() { photoManifest(state.photos, state.employeeId); }
 
+let trackerItems = [];
+let trackerJobId = "";
+let trackerClient = "";
+let trackerMessage = "";
+let trackerBusy = false;
+let trackerQuiet = false;
+
+function leftToDoHtml(jobId) {
+  if (trackerMessage && !trackerItems.length) return "<p>" + esc(trackerMessage) + "</p>";
+  const open = itemsForJob(trackerItems, jobId, "open");
+  if (!open.length) return "<p>Nothing left on this job.</p>";
+  return open.map((item) => "<p><b>" + esc(item.text) + "</b>" + (item.category ? " · " + esc(item.category) : "") + (item.note ? "<br>" + esc(item.note) : "") + "</p>").join("")
+    + '<div class="actions"><button type="button" class="btn secondary" data-open-tracker="' + esc(jobId) + '">Open Job Tracker</button></div>';
+}
+
+function trackerItemHtml(item) {
+  const done = item.status === "done";
+  return '<div class="tracker-item"><div style="flex:1"><b>' + esc(item.text) + "</b>"
+    + (item.category ? '<div class="hint">' + esc(item.category) + "</div>" : "")
+    + (item.note ? "<div>" + esc(item.note) + "</div>" : "")
+    + '<div class="hint">' + esc(item.addedByName || "Crew") + (item.addedAt ? " · " + esc(String(item.addedAt).slice(0, 10)) : "") + "</div></div>"
+    + '<button type="button" class="btn secondary" data-tracker-status="' + esc(item.itemId) + '" data-next="' + (done ? "open" : "done") + '">' + (done ? "Reopen" : "Done") + "</button></div>";
+}
+
+function trackerScreenHtml() {
+  if (trackerJobId) {
+    const job = (jobs.jobs || []).find((item) => item.jobId === trackerJobId);
+    const open = itemsForJob(trackerItems, trackerJobId, "open");
+    const done = itemsForJob(trackerItems, trackerJobId, "done");
+    return `<div class="jobscreen-bar"><button type="button" class="btn secondary" id="tracker_back">← All jobs</button></div>
+      <section class="card"><h2>${esc((job && job.jobLabel) || "Job")}</h2>
+      <p class="hint">${esc((job && job.client) || "")}</p>
+      <p>${esc(trackerMessage)}</p>
+      <h3>Open</h3>
+      ${open.length ? open.map(trackerItemHtml).join("") : "<p>Nothing open.</p>"}
+      <details><summary>Done (${done.length})</summary>${done.length ? done.map(trackerItemHtml).join("") : "<p>No finished items.</p>"}</details>
+      <h3>Add an item</h3>
+      <div class="fields">
+        <div class="full"><label class="f" for="tracker_text">What is left</label><input class="t" id="tracker_text" placeholder="Fire up the AC"></div>
+        <div class="full"><label class="f" for="tracker_category">Category</label><select class="t" id="tracker_category"><option value="">No category</option>${TRACKER_CATEGORIES.map((name) => '<option value="' + esc(name) + '">' + esc(name) + "</option>").join("")}</select></div>
+        <div class="full"><label class="f" for="tracker_note">Note</label><input class="t" id="tracker_note" placeholder="Optional"></div>
+      </div>
+      <div class="actions"><button type="button" class="btn" id="tracker_add">Add item</button></div>
+      </section>`;
+  }
+  const rows = trackerJobs(jobs.jobs || [], trackerItems, trackerClient);
+  const choices = clientChoices(jobs.jobs || []);
+  return `<section class="card"><h2>Job Tracker</h2>
+    <p class="hint">What is still left on each active job. Everyone sees the same list.</p>
+    <p>${esc(trackerMessage)}</p>
+    <label class="f" for="tracker_client">Contractor or client</label>
+    <select class="t" id="tracker_client"><option value="">All</option>${choices.map((name) => '<option value="' + esc(name) + '"' + (trackerClient === name ? " selected" : "") + ">" + esc(name) + "</option>").join("")}</select>
+    <div style="margin-top:10px">${rows.length ? rows.map((job) => '<button type="button" class="tracker-job" data-tracker-job="' + esc(job.jobId) + '"><b>' + esc(job.jobLabel) + "</b>" + esc(job.client || "Homeowners") + " · " + job.open + (job.open === 1 ? " open item" : " open items") + "</button>").join("") : "<p>No active jobs.</p>"}</div>
+  </section>`;
+}
+
+async function refreshTracker() {
+  if (trackerBusy) return;
+  const config = readDeviceConfig(localStorage);
+  if (!config.configured) {
+    trackerMessage = "Connect the server to share what is left on each job.";
+    if (currentTab === "tracker" || (currentTab === "scope" && openJobId)) {
+      trackerQuiet = true;
+      draw();
+      show(currentTab);
+      trackerQuiet = false;
+    }
+    return;
+  }
+  trackerBusy = true;
+  try {
+    const remote = await callBackend("/api/tracker", {});
+    if (remote.signedOut) return;
+    if (!remote.ok || !remote.data || !Array.isArray(remote.data.items)) {
+      trackerMessage = "Job Tracker is not on the server yet.";
+      trackerItems = [];
+    } else {
+      trackerItems = remote.data.items;
+      trackerMessage = "";
+    }
+  } catch {
+    trackerMessage = "Could not load the Job Tracker. Try again when the phone is online.";
+  } finally {
+    trackerBusy = false;
+  }
+  if (currentTab === "tracker" || (currentTab === "scope" && openJobId)) {
+    trackerQuiet = true;
+    draw();
+    show(currentTab);
+    trackerQuiet = false;
+  }
+}
+
+function bindTracker() {
+  const client = $("tracker_client");
+  if (client) client.addEventListener("change", () => {
+    trackerClient = client.value;
+    draw();
+    show("tracker");
+  });
+  document.querySelectorAll("[data-tracker-job]").forEach((button) => button.addEventListener("click", () => {
+    trackerJobId = button.getAttribute("data-tracker-job") || "";
+    draw();
+    show("tracker");
+  }));
+  if ($("tracker_back")) $("tracker_back").addEventListener("click", () => {
+    trackerJobId = "";
+    draw();
+    show("tracker");
+  });
+  if ($("tracker_add")) $("tracker_add").addEventListener("click", async () => {
+    const text = ($("tracker_text") && $("tracker_text").value) || "";
+    const category = ($("tracker_category") && $("tracker_category").value) || "";
+    const note = ($("tracker_note") && $("tracker_note").value) || "";
+    const remote = await callBackend("/api/tracker/add", { jobId: trackerJobId, text, category, note });
+    if (!remote.ok || (remote.data && remote.data.error)) {
+      trackerMessage = "Could not add that item.";
+      draw();
+      show("tracker");
+      return;
+    }
+    await refreshTracker();
+  });
+  document.querySelectorAll("[data-tracker-status]").forEach((button) => button.addEventListener("click", async () => {
+    const remote = await callBackend("/api/tracker/status", { itemId: button.getAttribute("data-tracker-status"), status: button.getAttribute("data-next") });
+    if (!remote.ok) trackerMessage = "Could not update that item.";
+    await refreshTracker();
+  }));
+  document.querySelectorAll("[data-open-tracker]").forEach((button) => button.addEventListener("click", () => {
+    trackerJobId = button.getAttribute("data-open-tracker") || "";
+    show("tracker");
+    draw();
+    show("tracker");
+  }));
+}
+
 let currentTab = "materials";
 function show(tab) {
   currentTab = tab;
@@ -2941,14 +3202,16 @@ function show(tab) {
   const photos = $("photos_panel");
   const scope = $("scope_panel");
   const pto = $("pto_panel");
+  const tracker = $("tracker_panel");
   if (materials) materials.hidden = tab !== "materials";
   if (bar) bar.hidden = tab !== "materials";
   if (time) time.hidden = tab !== "timecards";
   if (photos) photos.hidden = tab !== "photos";
   if (scope) scope.hidden = tab !== "scope";
   if (pto) pto.hidden = tab !== "pto";
+  if (tracker) tracker.hidden = tab !== "tracker";
   if (label) {
-    const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker" };
+    const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker", tracker: "Job Tracker" };
     label.textContent = names[tab] || "Job Material List";
   }
   if (tab === "scope" && !scheduleLoaded) {
@@ -2959,6 +3222,7 @@ function show(tab) {
       show("scope");
     }).catch(() => {});
   }
+  if (tab === "tracker" && !trackerQuiet) refreshTracker().catch(() => {});
   if (tab === "pto" && !ptoQuiet) {
     ptoInitialLoading = true;
     syncPto().then(() => {

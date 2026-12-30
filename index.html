@@ -8,7 +8,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Robinson Electrical">
 <meta name="description" content="Robinson Electrical materials, timecards, and job photos">
-<meta name="app-version" content="20261229c">
+<meta name="app-version" content="20261229d">
 <title>Robinson Electrical</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="fonts/holiday.css">
@@ -182,8 +182,8 @@ label.f .req{color:var(--red)}
 input.t,textarea.t{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;color:var(--text);font-family:inherit}
 input.t:focus,textarea.t:focus{outline:none;border-color:var(--blue);box-shadow:0 0 0 3px rgba(47,85,151,.15)}
 input.t.err{border-color:var(--red);box-shadow:0 0 0 3px rgba(198,40,40,.15)}
-select#h_address,select#h_list_kind{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;color:var(--text);font-family:inherit;min-height:48px}
-select#h_address.err{border-color:var(--red);box-shadow:0 0 0 3px rgba(198,40,40,.15)}
+select#h_contractor,select#h_job_pick,select#h_list_kind{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;color:var(--text);font-family:inherit;min-height:48px}
+input#h_address.err{border-color:var(--red);box-shadow:0 0 0 3px rgba(198,40,40,.15)}
 .errmsg{color:var(--red);font-size:13px;margin-top:4px;display:none}
 .errmsg.show{display:block}
 textarea.t{min-height:96px;resize:vertical}
@@ -205,6 +205,9 @@ textarea.t{min-height:96px;resize:vertical}
 .orow input.t{flex:1;min-width:0;padding:10px}
 .orow input.q{width:72px;height:46px;text-align:center;font-size:18px;font-weight:600;border:1.5px solid #cfd6e2;border-radius:10px}
 .hint{font-size:13px;color:var(--muted);padding:2px 4px}
+.tag{display:inline-block;font-size:12px;font-weight:700;padding:2px 6px;border-radius:6px;background:#fff3cd;color:#6a4b00}
+.proposal-row{margin:6px 0}
+#job_detail_card a[href^="tel:"]{font-weight:700;display:inline-block;min-height:44px;line-height:44px;padding:0 4px}
 .updatebar{display:block;width:100%;border:0;background:#FFC20E;color:#1F3864;font:inherit;font-weight:700;font-size:16px;min-height:52px;padding:12px 16px;text-align:center;touch-action:manipulation}
 .updatebar[hidden]{display:none}
 .notice{display:none;background:#fff8e1;border:1px solid #f0d78c;border-radius:12px;padding:12px 14px;margin:10px 0}
@@ -238,6 +241,12 @@ details.cat .badge.zero{background:#c9d2e0}
 .menu-filter input.t{min-height:48px;font-size:16px;padding:10px 12px}
 .menu-empty{display:none;padding:12px 14px 14px;color:var(--muted);font-size:14px}
 .menu-empty.show{display:block}
+#tracker_panel select.t,#tracker_panel input.t{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;min-height:48px}
+#tracker_panel .hint,#tracker_panel p{color:var(--text)}
+.tracker-job{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px}
+.tracker-job b{display:block}
+.tracker-item{display:flex;gap:8px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.tracker-item button{min-height:48px;min-width:88px}
 .done h3.plain{color:var(--navy)}
 .listpick{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px;touch-action:manipulation}
 .listpick:active{background:#e7eef8}
@@ -419,6 +428,7 @@ h3{margin:12px 0 6px;font-size:15px}
   <button type="button" class="apptab" data-tab="photos" aria-pressed="false">Job photos</button>
   <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Jobs</button>
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
+  <button type="button" class="apptab" data-tab="tracker" aria-pressed="false">Tracker</button>
 </nav>
 <main id="materials_panel">
 <div class="app-loading" id="materials_loading" role="status" aria-live="polite"></div>
@@ -438,7 +448,9 @@ h3{margin:12px 0 6px;font-size:15px}
       <div><label class="f" for="h_date">Date</label><input class="t" type="date" id="h_date" name="date"></div>
       <div><label class="f" for="h_employee">Employee</label><input class="t" type="text" id="h_employee" name="employee" autocomplete="name" autocapitalize="words"></div>
       <div class="full"><label class="f" for="h_customer">Customer</label><input class="t" type="text" id="h_customer" name="customer" autocapitalize="words"></div>
-      <div class="full"><label class="f" for="h_address">Job <span class="req">*</span></label><select id="h_address" name="address" required><option value="">Choose a job</option></select><datalist id="shared_jobs"></datalist><div class="hint">Pick the job from the shared list. The address is the one saved for that job, so two spellings stay one job.</div><div class="errmsg" id="addr_err">Choose a job before sending.</div></div>
+      <div class="full"><label class="f" for="h_address">Job address <span class="req">*</span></label><input class="t" type="text" id="h_address" name="address" required autocomplete="street-address" autocapitalize="words" placeholder="Type the address you are at"><div class="hint">Type the address. If it matches a saved job, that job is linked. You do not have to pick from the list.</div><div id="job_suggest" class="hint"></div><div class="errmsg" id="addr_err">Type the job address before sending.</div></div>
+      <div class="full"><label class="f" for="h_contractor">Contractor</label><select id="h_contractor" name="contractor"><option value="">Contractor, if you know it</option></select><div class="hint">Optional. The emailed list shows the contractor when you pick one.</div></div>
+      <div class="full"><label class="f" for="h_job_pick">Listed job</label><select id="h_job_pick"><option value="">Or pick a listed job</option></select><div class="hint">Optional. Picking a listed job fills in its saved address.</div></div>
       <div class="full"><label class="f" for="h_list_kind">List</label><select id="h_list_kind" name="list_kind"><option value="materials">Materials</option><option value="trim">Trim (return visit)</option><option value="tm">T&amp;M (to bill)</option></select><div class="hint">Trim is the second list for this same job. T&amp;M is saved with the job and a copy is filed in that job's T&amp;M folder.</div></div>
       <div class="full"><label class="f" for="h_desc">Job Description</label><textarea class="t" id="h_desc" name="description" rows="2" style="min-height:64px"></textarea></div>
       <div><label class="f" for="h_labor100">Labor hrs @ $100/hr</label><input class="t" type="number" inputmode="decimal" min="0" step="0.25" id="h_labor100" name="labor100"></div>
@@ -908,7 +920,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20261229c";
+var APP_VERSION = "20261230b";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -1225,7 +1237,7 @@ catsBox.addEventListener("click", function(e){
   if (e.target.closest(".menu-filter")) e.stopPropagation();
 });
 document.addEventListener("input", function(e){
-  if (e.target.id === "h_address" && e.target.value.trim()) { e.target.classList.remove("err"); $("addr_err").classList.remove("show"); }
+  if (e.target.id === "h_address") { e.target.removeAttribute("data-job-id"); if (e.target.value.trim()) { e.target.classList.remove("err"); $("addr_err").classList.remove("show"); } showJobSuggestions(); }
   if (e.target.id === "h_employee") { try{ localStorage.setItem(NAME_KEY, e.target.value.trim()); }catch(_){} }
   update();
 });
@@ -1233,15 +1245,56 @@ document.addEventListener("change", function(e){
   var t = e.target;
   if (t.type === "number") { var n = num(t.value); t.value = n ? fmtQty(n) : ""; update(); }
   if (t.id === "h_address" && t.value) { t.classList.remove("err"); $("addr_err").classList.remove("show"); }
+  if (t.id === "h_job_pick" && t.value) {
+    var opt = t.options[t.selectedIndex];
+    selectJob(t.value, opt ? (opt.getAttribute("data-address") || "") : "", opt ? (opt.getAttribute("data-client") || "") : "");
+    update();
+  }
+  if (t.id === "h_contractor") update();
+});
+document.addEventListener("click", function(e){
+  var btn = e.target.closest && e.target.closest("[data-link-job]");
+  if (!btn) return;
+  var job = listedJobs().find(function(item){ return item.jobId === btn.getAttribute("data-link-job"); });
+  if (!job) return;
+  selectJob(job.jobId, job.jobLabel || "", job.client || "");
+  update();
 });
 
+function normalizeJobText(value){
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function listedJobs(){
+  return (window.RobinsonJobs && window.RobinsonJobs.list) ? window.RobinsonJobs.list() : [];
+}
+function matchingListedJobs(typed){
+  var query = normalizeJobText(typed);
+  if (query.length < 3) return [];
+  return listedJobs().filter(function(job){
+    var label = normalizeJobText(job.jobLabel || job.address);
+    return label && (label === query || label.indexOf(query) !== -1);
+  });
+}
 function selectedJob(){
-  var sel = $("h_address");
-  if (!sel) return { jobId: "", address: "" };
-  if (sel.tagName !== "SELECT") return { jobId: "", address: String(sel.value || "").trim() };
-  var opt = sel.options[sel.selectedIndex];
-  if (!opt || !sel.value) return { jobId: "", address: "" };
-  return { jobId: sel.value, address: String(opt.getAttribute("data-address") || opt.textContent || "").trim() };
+  var input = $("h_address");
+  var address = input ? String(input.value || "").trim().replace(/\s+/g, " ") : "";
+  var linked = input ? String(input.getAttribute("data-job-id") || "") : "";
+  var matches = matchingListedJobs(address);
+  if (linked && !matches.some(function(job){ return job.jobId === linked; }) && matches.length !== 1) linked = "";
+  if (!linked && matches.length === 1) linked = matches[0].jobId;
+  if (!linked && address && window.RobinsonJobs && window.RobinsonJobs.idFor) linked = window.RobinsonJobs.idFor(address) || "";
+  var contractor = $("h_contractor") ? String($("h_contractor").value || "").trim() : "";
+  return { jobId: linked, address: address, contractor: contractor };
+}
+function showJobSuggestions(){
+  var box = $("job_suggest");
+  var input = $("h_address");
+  if (!box || !input) return;
+  var matches = matchingListedJobs(input.value);
+  if (!matches.length) { box.textContent = ""; return; }
+  box.innerHTML = matches.slice(0, 4).map(function(job){
+    return '<button type="button" class="textlink" data-link-job="' + job.jobId + '">' + job.jobLabel + (job.client ? " — " + job.client : "") + "</button>";
+  }).join(" ");
 }
 function listKind(){
   var el = $("h_list_kind");
@@ -1249,32 +1302,21 @@ function listKind(){
   if (el && el.value === "tm") return "tm";
   return "materials";
 }
-function selectJob(jobId, address){
-  var sel = $("h_address");
-  if (!sel) return;
-  if (sel.tagName !== "SELECT") { sel.value = address || ""; return; }
-  var found = "";
-  var i, opt;
-  for (i = 0; i < sel.options.length; i++) {
-    opt = sel.options[i];
-    if (jobId && opt.value === jobId) { found = opt.value; break; }
-    if (!found && address && (opt.getAttribute("data-address") || "") === address) found = opt.value;
-  }
-  if (!found && (jobId || address)) {
-    opt = document.createElement("option");
-    opt.value = jobId || address;
-    opt.textContent = address || jobId;
-    opt.setAttribute("data-address", address || "");
-    sel.appendChild(opt);
-    found = opt.value;
-  }
-  sel.value = found || "";
+function selectJob(jobId, address, contractor){
+  var input = $("h_address");
+  if (!input) return;
+  input.value = address || "";
+  if (jobId) input.setAttribute("data-job-id", jobId);
+  else input.removeAttribute("data-job-id");
+  if ($("h_contractor") && contractor != null) $("h_contractor").value = contractor || "";
+  if ($("h_job_pick")) $("h_job_pick").value = jobId || "";
+  showJobSuggestions();
 }
 function collect(){
   var picked = selectedJob();
   var s = {
     date: $("h_date").value, employee: $("h_employee").value.trim(), customer: $("h_customer").value.trim(),
-    address: picked.address, jobId: picked.jobId, listId: activeId || "", listKind: listKind(),
+    address: picked.address, jobId: picked.jobId, contractor: picked.contractor || "", listId: activeId || "", listKind: listKind(),
     description: $("h_desc").value.trim(),
     labor100: num($("h_labor100").value), labor85: num($("h_labor85").value),
     notes: $("h_notes").value.trim(), groups: [], others: [], totalQty: 0, lines: 0,
@@ -1360,6 +1402,7 @@ function snapshotFromForm(){
     employee: $("h_employee").value,
     customer: $("h_customer").value,
     address: selectedJob().address,
+    contractor: selectedJob().contractor,
     description: $("h_desc").value,
     labor100: $("h_labor100").value,
     labor85: $("h_labor85").value,
@@ -1419,7 +1462,7 @@ function applyList(L){
   $("h_date").value = L.date || todayISO();
   $("h_employee").value = L.employee || "";
   $("h_customer").value = L.customer || "";
-  selectJob(L.jobId || "", L.address || "");
+  selectJob(L.jobId || "", L.address || "", L.contractor || "");
   if ($("h_list_kind")) $("h_list_kind").value = L.listKind === "trim" ? "trim" : (L.listKind === "tm" ? "tm" : "materials");
   $("h_desc").value = L.description || "";
   $("h_labor100").value = L.labor100 || "";
@@ -1799,7 +1842,7 @@ function buildPdf(s){
   head(false);
 
   /* header info grid */
-  var hdr = [["Date", usDate(s.date)],["Employee", s.employee],["Customer", s.customer],["Job Address", s.address],["List", s.listKind === "trim" ? "Trim" : "Materials"],["Job Description", s.description],
+  var hdr = [["Date", usDate(s.date)],["Employee", s.employee],["Customer", s.customer],["Job Address", s.address],["Contractor", s.contractor],["List", s.listKind === "trim" ? "Trim" : "Materials"],["Job Description", s.description],
              ["Labor hrs @ $100/hr", s.labor100 ? fmtQty(s.labor100) : ""],["Labor hrs @ $85/hr", s.labor85 ? fmtQty(s.labor85) : ""]];
   doc.setFontSize(10.5);
   hdr.forEach(function(h){
@@ -1902,6 +1945,7 @@ function mailBody(s){
   if (s.employee) b.push("Employee: " + s.employee);
   if (s.customer) b.push("Customer: " + s.customer);
   b.push("Job Address: " + s.address);
+  if (s.contractor) b.push("Contractor: " + s.contractor);
   b.push("List: " + (s.listKind === "trim" ? "Trim" : "Materials"));
   if (s.description) b.push("Job Description: " + s.description);
   if (s.labor100) b.push("Labor hrs @ $100/hr: " + fmtQty(s.labor100));
@@ -1926,7 +1970,7 @@ function validate(){
   if (!a.value.trim()){
     a.classList.add("err"); $("addr_err").classList.add("show");
     a.scrollIntoView({behavior:"smooth", block:"center"}); setTimeout(function(){ a.focus(); }, 300);
-    toast("Choose a job first"); return false;
+    toast("Type the job address first"); return false;
   }
   return true;
 }
@@ -2076,8 +2120,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   const panels = document.getElementById("crew_panels");
   if (panels && !panels.querySelector("#timecards_panel")) panels.innerHTML = loadingHtml({ label: "Loading…" });
   const mat = document.getElementById("materials_loading");
-  const select = document.getElementById("h_address");
-  if (mat && select && select.options.length <= 1) mat.innerHTML = loadingHtml({ inline: true, size: 28, label: "Loading jobs…" });
+  if (mat) mat.innerHTML = loadingHtml({ inline: true, size: 28, label: "Loading jobs…" });
 </script>
 <script type="module" src="js/crew-ui.js"></script>
 </body>

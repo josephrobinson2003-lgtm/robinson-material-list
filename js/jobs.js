@@ -24,15 +24,45 @@ export function rememberJob(book, label, at = new Date().toISOString()) {
   return { book: { jobs }, job };
 }
 
+export function normalizeJobText(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Jobs whose saved address matches what the crew typed. "414 Doral" matches "414 Doral Dr". */
+export function matchingJobs(jobs, typed) {
+  const query = normalizeJobText(typed);
+  if (query.length < 3) return [];
+  return (jobs || []).filter((job) => {
+    const label = normalizeJobText(job && (job.jobLabel || job.address));
+    if (!label) return false;
+    return label === query || label.startsWith(query + " ") || label.includes(" " + query + " ") || label.endsWith(" " + query) || label.includes(query);
+  });
+}
+
+/** Digits and a leading plus, for a tap-to-call link. Empty when nothing dialable is left. */
+export function telHref(phone) {
+  const raw = String(phone || "").trim();
+  const plus = raw.charAt(0) === "+";
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 7) return "";
+  return "tel:" + (plus ? "+" : "") + digits;
+}
+
 export function publicJob(job) {
   const raw = job && job.status;
-  const status = raw === "archived" ? "archived" : (raw === "filed" ? "filed" : "active");
+  const status = raw === "archived" ? "archived" : (raw === "filed" ? "filed" : (raw === "proposal" ? "proposal" : "active"));
   return {
     jobId: job.jobId,
     jobLabel: job.jobLabel || job.address || "",
     firstSeenAt: job.firstSeenAt || "",
     client: job.client || "",
     projectManager: job.projectManager || "",
+    pmPhone: job.pmPhone || "",
+    customerName: job.customerName || "",
+    customerPhone: job.customerPhone || "",
+    lockboxCode: job.lockboxCode || "",
+    proposalNumber: job.proposalNumber || job.proposal_number || "",
+    proposalAmount: job.proposalAmount || job.amount || "",
     status,
     source: job.source === "server" ? "server" : ""
   };
@@ -47,20 +77,25 @@ export function mergeServerJobs(book, serverJobs) {
     firstSeenAt: job.firstSeenAt || job.updatedAt || "",
     client: job.client || "",
     projectManager: job.projectManager || "",
+    pmPhone: job.pmPhone || "",
+    customerName: job.customerName || "",
+    customerPhone: job.customerPhone || "",
+    lockboxCode: job.lockboxCode || "",
+    proposalNumber: job.proposalNumber || "",
+    proposalAmount: job.proposalAmount || "",
     status: job.status,
     source: "server"
   }));
-  const activeIncoming = incoming.filter((job) => job.status !== "archived");
   const serverIds = new Set(incoming.map((job) => job.jobId));
   const kept = local.filter((job) => job.source !== "server" && !serverIds.has(job.jobId));
-  return { jobs: activeIncoming.concat(kept) };
+  return { jobs: incoming.concat(kept) };
 }
 
 /** Materials pick from the shared server list once it has been loaded.
  * serverIds is that list (an empty array means the server has no jobs).
  * Omit it before the first successful read and the phone list is used. */
 export function jobsForMaterials(book, serverIds) {
-  const jobs = ((book && book.jobs) || []).filter((job) => job && job.jobId && job.jobLabel && job.status !== "archived" && job.status !== "filed");
+  const jobs = ((book && book.jobs) || []).filter((job) => job && job.jobId && job.jobLabel && job.status !== "archived" && job.status !== "filed" && job.status !== "proposal");
   if (Array.isArray(serverIds)) return jobs.filter((job) => serverIds.indexOf(job.jobId) !== -1);
   const server = jobs.filter((job) => job.source === "server");
   return server.length ? server : jobs;
@@ -75,14 +110,17 @@ export function groupJobsByContractor(jobs) {
     const mapped = contractorFolderForClient(job.client);
     const folder = mapped.ok ? mapped.folder : (String(job.client || "").trim() || "Unmatched");
     if (!index[folder]) {
-      index[folder] = { folder, unmatched: !mapped.ok, active: [], filed: [] };
+      index[folder] = { folder, unmatched: !mapped.ok, active: [], proposals: [], filed: [] };
       groups.push(index[folder]);
     }
-    (job.status === "filed" ? index[folder].filed : index[folder].active).push(job);
+    if (job.status === "filed") index[folder].filed.push(job);
+    else if (job.status === "proposal") index[folder].proposals.push(job);
+    else index[folder].active.push(job);
   });
   groups.sort((a, b) => a.folder.localeCompare(b.folder));
   groups.forEach((group) => {
     group.active.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
+    group.proposals.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
     group.filed.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
   });
   return groups;

@@ -187,6 +187,7 @@ function subgroup(menu, category, name) {
   }
   if (menu === "Repair") return "Repair parts";
   if (menu === "Service") {
+    if (/ser cable connector|service-entrance connector|service entrance connector/.test(n)) return "Service connectors";
     if (/meter|hub/.test(n)) return "Meter sockets and hubs";
     return "Panels and loadcenters";
   }
@@ -214,6 +215,7 @@ function menuFor(category, name) {
   }
   if (category === "Straps, Hangers & Supports" && /emt|conduit|rigid|strap|hanger/.test(n)) return "Conduit";
   if (category === "Conduit Fittings" && /knockout plug/.test(n)) return "Repair";
+  if (/ser cable connector|service-entrance connector|service entrance connector/.test(n)) return "Service";
   if (category === "Fasteners" && /staple/.test(n)) return "Rough In";
   return CATEGORY_MENU[category] || "Misc";
 }
@@ -385,7 +387,7 @@ export function generateCatalog(workbookPath, options = {}) {
     Wire: ["Romex", "MC cable", "Building wire", "Service cable", "Low voltage", "Other cable"],
     Misc: ["Connectors", "Fasteners", "Supports", "Tape and sealants", "Grounding", "Tools", "Misc"],
     Repair: ["Repair parts"],
-    Service: ["Panels and loadcenters", "Meter sockets and hubs"]
+    Service: ["Service connectors", "Panels and loadcenters", "Meter sockets and hubs"]
   };
 
   for (const menu of menus) {
@@ -396,6 +398,20 @@ export function generateCatalog(workbookPath, options = {}) {
       if (ia !== ib) return ia - ib;
       return String(a.name).localeCompare(String(b.name), undefined, { numeric: true, sensitivity: "base" });
     });
+    const pinned = {
+      "Plastic boxes": ["qty_single_gang_plastic_box", "qty_two_gang_plastic_box", "qty_three_gang_plastic_box", "qty_four_gang_plastic_box"],
+      "Cut-in boxes": ["qty_single_gang_cut_in_box", "qty_two_gang_cut_in_box", "qty_pb_3_gang_plastic_old_work_box_p_s_s352w"]
+    };
+    for (const [group, ids] of Object.entries(pinned)) {
+      const start = menu.items.findIndex((item) => item.group === group);
+      if (start < 0) continue;
+      let end = start;
+      while (end < menu.items.length && menu.items[end].group === group) end += 1;
+      const block = menu.items.slice(start, end);
+      const byId = Object.fromEntries(block.map((item) => [item.id, item]));
+      const ordered = ids.map((id) => byId[id]).filter(Boolean).concat(block.filter((item) => ids.indexOf(item.id) === -1));
+      menu.items.splice(start, block.length, ...ordered);
+    }
   }
 
   const catalog = {

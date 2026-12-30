@@ -1758,6 +1758,145 @@ test("the latest app version is public, and unset properties publish no update",
   assert.match(code, /LATEST_APP_URL/);
 });
 
+test("job tracker items are shared, can be checked off, and can be reopened", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const deps = memoryDeps({ employees: ada.directory });
+  deps.data.tracker = [];
+  deps.listTracker = () => deps.data.tracker;
+  deps.saveTracker = (rows) => { deps.data.tracker = rows; };
+  const added = logic.handleRequest({
+    method: "POST", path: "/api/tracker/add", token: "ada-token-12345678",
+    body: { jobId: "job_ac", text: "Fire up the AC", category: "Startup/Fire-up", note: "Thermostat is in" }
+  }, deps);
+  assert.equal(added.status, 200);
+  assert.equal(added.item.text, "Fire up the AC");
+  assert.equal(added.item.status, "open");
+  assert.equal(added.item.addedByName, "Ada");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/tracker", token: "ada-token-12345678", body: { jobId: "job_ac" } }, deps);
+  assert.equal(listed.items.length, 1);
+  const done = logic.handleRequest({
+    method: "POST", path: "/api/tracker/status", token: "ada-token-12345678",
+    body: { itemId: added.item.itemId, status: "done" }
+  }, deps);
+  assert.equal(done.item.status, "done");
+  assert.equal(done.item.doneBy, "Ada");
+  const reopened = logic.handleRequest({
+    method: "POST", path: "/api/tracker/status", token: "ada-token-12345678",
+    body: { itemId: added.item.itemId, status: "open" }
+  }, deps);
+  assert.equal(reopened.item.status, "open");
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/tracker/add", token: "ada-token-12345678", body: { jobId: "job_ac", text: "" } }, deps).status, 400);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/tracker", token: "nope", body: {} }, deps).status, 401);
+  assert.equal(JSON.stringify(listed).includes("price"), false);
+});
+
+test("job contacts are additive, visible to crew, and kept when an older app saves the job", () => {
+  assert.equal(Array.prototype.join.call(logic.JOB_HEADERS, ","), "jobId,address,client,projectManager,status,createdAt,updatedAt,pmPhone,customerName,customerPhone,lockboxCode,proposalNumber,proposalAmount,restoreStatus");
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const owner = logic.assignEmployeeRole(ada.directory, "Ada", "owner");
+  const deps = memoryDeps({ employees: owner.directory });
+  deps.listJobs = () => deps.data.jobs || [];
+  deps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  deps.jobsCrewEdit = () => false;
+  const created = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: {
+      address: "11879 Beaverton Dr, Bridgeton",
+      client: "Scout Roe Construction",
+      projectManager: "Terry Umphrey",
+      pmPhone: "314-555-0100",
+      customerName: "Mary",
+      customerPhone: "314-555-0199",
+      lockboxCode: "2468"
+    }
+  }, deps);
+  assert.equal(created.status, 200);
+  assert.equal(created.job.lockboxCode, "2468");
+  assert.equal(created.job.customerName, "Mary");
+  const renamed = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { jobId: created.job.jobId, address: "11879 Beaverton Dr, Bridgeton", client: "Scout Roe Construction", projectManager: "Terry Umphrey" }
+  }, deps);
+  assert.equal(renamed.job.pmPhone, "314-555-0100");
+  assert.equal(renamed.job.customerPhone, "314-555-0199");
+  assert.equal(renamed.job.lockboxCode, "2468");
+  const crew = logic.assignEmployeeRole(owner.directory, "Ada", "crew");
+  const crewDeps = memoryDeps({ employees: crew.directory });
+  crewDeps.listJobs = () => deps.data.jobs || [];
+  crewDeps.jobsCrewEdit = () => false;
+  const listed = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, crewDeps);
+  assert.equal(listed.canEdit, false);
+  assert.equal(listed.jobs[0].lockboxCode, "2468");
+  assert.equal(listed.jobs[0].customerName, "Mary");
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { jobId: created.job.jobId, lockboxCode: "0000" }
+  }, crewDeps);
+  assert.equal(denied.status, 403);
+  const oldRow = logic.publicJobRecord({ jobId: "job_old", address: "1 Oak", client: "PuroClean", projectManager: "", status: "active" });
+  assert.equal(oldRow.pmPhone, "");
+  assert.equal(oldRow.lockboxCode, "");
+});
+
+test("proposals stay hidden from older apps, and only the owner can accept or archive them", () => {
+  const ada = logic.addEmployeeRecord([], "Ada", "ada-token-12345678");
+  const owner = logic.assignEmployeeRole(ada.directory, "Ada", "owner");
+  const deps = memoryDeps({ employees: owner.directory });
+  deps.listJobs = () => deps.data.jobs || [];
+  deps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  deps.jobsCrewEdit = () => false;
+  const created = logic.handleRequest({
+    method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678",
+    body: { address: "9 Proposal Ln", client: "Collison Contracting", status: "proposal", proposal_number: "JR19999", amount: "1200" }
+  }, deps);
+  assert.equal(created.status, 200);
+  assert.equal(created.job.status, "proposal");
+  assert.equal(created.job.proposalNumber, "JR19999");
+  assert.equal(created.job.proposalAmount, "1200");
+  const oldList = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(oldList.jobs.some((job) => job.jobId === created.job.jobId), false);
+  const newList = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: { includeProposals: true } }, deps);
+  assert.equal(newList.jobs.some((job) => job.status === "proposal" && job.proposalNumber === "JR19999"), true);
+  const crew = logic.assignEmployeeRole(owner.directory, "Ada", "crew");
+  const crewDeps = memoryDeps({ employees: crew.directory });
+  crewDeps.listJobs = () => deps.data.jobs || [];
+  crewDeps.saveJobs = (rows) => { deps.data.jobs = rows; };
+  crewDeps.jobsCrewEdit = () => false;
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678", body: { jobId: created.job.jobId, status: "active" } }, crewDeps).status, 403);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/jobs/archive", token: "ada-token-12345678", body: { jobId: created.job.jobId } }, crewDeps).status, 403);
+  const accepted = logic.handleRequest({ method: "POST", path: "/api/jobs/upsert", token: "ada-token-12345678", body: { jobId: created.job.jobId, status: "active" } }, deps);
+  assert.equal(accepted.job.status, "active");
+  const archived = logic.handleRequest({ method: "POST", path: "/api/jobs/archive", token: "ada-token-12345678", body: { jobId: created.job.jobId } }, deps);
+  assert.equal(archived.ok, true);
+  const hidden = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: { includeProposals: true } }, deps);
+  assert.equal(hidden.jobs.some((job) => job.jobId === created.job.jobId), false);
+  const withArchived = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: { includeArchived: true } }, deps);
+  assert.equal(withArchived.jobs.some((job) => job.jobId === created.job.jobId && job.status === "archived"), true);
+  const restored = logic.handleRequest({ method: "POST", path: "/api/jobs/restore", token: "ada-token-12345678", body: { jobId: created.job.jobId } }, deps);
+  assert.equal(restored.ok, true);
+  const back = logic.handleRequest({ method: "POST", path: "/api/jobs", token: "ada-token-12345678", body: {} }, deps);
+  assert.equal(back.jobs.some((job) => job.jobId === created.job.jobId && job.status === "active"), true);
+});
+
+test("Beaverton tracker seed adds each punch item once and can attach the missing job", () => {
+  const seed = logic.beavertonTrackerSeed();
+  assert.equal(seed.items.length, 23);
+  assert.equal(seed.items.some((item) => /Wire up the AC/.test(item.text)), true);
+  const first = logic.planBeavertonTrackerSeed([], [], "2026-12-29T00:00:00.000Z");
+  assert.equal(first.createdJob.address, "11879 Beaverton Dr, Bridgeton");
+  assert.equal(first.createdJob.client, "Scout Roe Construction");
+  assert.equal(first.createdJob.projectManager, "Terry Umphrey");
+  assert.equal(first.added.length, 23);
+  assert.equal(first.added.every((item) => item.status === "open" && item.jobId === first.job.jobId), true);
+  const again = logic.planBeavertonTrackerSeed([first.createdJob], first.added, "2026-12-30T00:00:00.000Z");
+  assert.equal(again.createdJob, null);
+  assert.equal(again.added.length, 0);
+  assert.equal(again.skipped, 23);
+  const file = JSON.parse(readFileSync(new URL("../../data/tracker-seed-beaverton.json", import.meta.url), "utf8"));
+  assert.equal(file.items.length, 23);
+  assert.equal(file.jobAddress, seed.jobAddress);
+});
+
 test("a request body that did not parse is a 400, never a fake sign-out", () => {
   const deps = { employees: () => [] };
   const bad = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "", body: { invalidJson: true } }, deps);
