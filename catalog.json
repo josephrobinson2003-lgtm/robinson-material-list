@@ -1,11 +1,79 @@
 {
-  "version": "20261229",
+  "version": "20261230",
   "generatedAt": "2026-12-29T01:19:20.510Z",
   "source": "Price Book",
   "menus": [
     {
       "name": "Rough In",
       "items": [
+        {
+          "id": "qty_single_gang_plastic_box",
+          "name": "Single Gang Plastic Box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Plastic boxes",
+          "model": "P&S S118R",
+          "pn": "25554",
+          "pns": [
+            "25554"
+          ],
+          "aliases": [
+            "Single Gang Plastic Box"
+          ],
+          "source": "mapped"
+        },
+        {
+          "id": "qty_two_gang_plastic_box",
+          "name": "Two Gang Plastic Box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Plastic boxes",
+          "model": "P&S S235RAC",
+          "pn": "25780",
+          "pns": [
+            "25780"
+          ],
+          "aliases": [
+            "Two Gang Plastic Box"
+          ],
+          "source": "mapped"
+        },
+        {
+          "id": "qty_three_gang_plastic_box",
+          "name": "Three Gang Plastic Box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Plastic boxes",
+          "model": "P&S S354RAC",
+          "pn": "25628",
+          "pns": [
+            "25628"
+          ],
+          "aliases": [
+            "Three Gang Plastic Box"
+          ],
+          "source": "mapped"
+        },
+        {
+          "id": "qty_four_gang_plastic_box",
+          "name": "Four Gang Plastic Box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Plastic boxes",
+          "model": "P&S S468RAC",
+          "pn": "31274",
+          "pns": [
+            "31274"
+          ],
+          "aliases": [
+            "Pass & Seymour S468RAC 4-gang plastic nail-on box"
+          ],
+          "source": "mapped"
+        },
         {
           "id": "qty_1900_plastic_box_1_2in_single_mud_ring",
           "name": "1900 Plastic Box & 1/2in Single Mud Ring",
@@ -72,23 +140,6 @@
           "pns": [],
           "aliases": [],
           "source": "existing"
-        },
-        {
-          "id": "qty_four_gang_plastic_box",
-          "name": "Four Gang Plastic Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Plastic boxes",
-          "model": "P&S S468RAC",
-          "pn": "31274",
-          "pns": [
-            "31274"
-          ],
-          "aliases": [
-            "Pass & Seymour S468RAC 4-gang plastic nail-on box"
-          ],
-          "source": "mapped"
         },
         {
           "id": "qty_pb_low_voltage_box_divider_p_s_lvdiv_1",
@@ -194,73 +245,40 @@
           "source": "price-book"
         },
         {
-          "id": "qty_single_gang_plastic_box",
-          "name": "Single Gang Plastic Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Plastic boxes",
-          "model": "P&S S118R",
-          "pn": "25554",
-          "pns": [
-            "25554"
-          ],
-          "aliases": [
-            "Single Gang Plastic Box"
-          ],
-          "source": "mapped"
-        },
-        {
-          "id": "qty_three_gang_plastic_box",
-          "name": "Three Gang Plastic Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Plastic boxes",
-          "model": "P&S S354RAC",
-          "pn": "25628",
-          "pns": [
-            "25628"
-          ],
-          "aliases": [
-            "Three Gang Plastic Box"
-          ],
-          "source": "mapped"
-        },
-        {
-          "id": "qty_two_gang_plastic_box",
-          "name": "Two Gang Plastic Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Plastic boxes",
-          "model": "P&S S235RAC",
-          "pn": "25780",
-          "pns": [
-            "25780"
-          ],
-          "aliases": [
-            "Two Gang Plastic Box"
-          ],
-          "source": "mapped"
-        },
-        {
-          "id": "qty_pb_1_gang_metal_old_work_box_p_s_m118w",
-          "name": "1-gang metal old-work box",
+          "id": "qty_single_gang_cut_in_box",
+          "name": "Single Gang Cut-In Box",
           "unit": "ea",
           "step": 1,
           "note": "",
           "group": "Cut-in boxes",
-          "model": "P&S M118W",
-          "pn": "20357",
+          "model": "P&S S118W",
+          "pn": "28560",
           "pns": [
-            "20357"
+            "28560",
+            "25560"
           ],
           "aliases": [
-            "1-gang metal old-work box",
-            "Plastic Boxes"
+            "1-gang plastic old-work box",
+            "1-gang plastic old-work box"
           ],
-          "source": "price-book"
+          "source": "mapped"
+        },
+        {
+          "id": "qty_two_gang_cut_in_box",
+          "name": "Two Gang Cut-In Box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Cut-in boxes",
+          "model": "P&S S232W",
+          "pn": "25581",
+          "pns": [
+            "25581"
+          ],
+          "aliases": [
+            "2-gang cut-in box, plastic old-work"
+          ],
+          "source": "mapped"
         },
         {
           "id": "qty_pb_3_gang_plastic_old_work_box_p_s_s352w",
@@ -276,6 +294,24 @@
           ],
           "aliases": [
             "3-gang plastic old-work box",
+            "Plastic Boxes"
+          ],
+          "source": "price-book"
+        },
+        {
+          "id": "qty_pb_1_gang_metal_old_work_box_p_s_m118w",
+          "name": "1-gang metal old-work box",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Cut-in boxes",
+          "model": "P&S M118W",
+          "pn": "20357",
+          "pns": [
+            "20357"
+          ],
+          "aliases": [
+            "1-gang metal old-work box",
             "Plastic Boxes"
           ],
           "source": "price-book"
@@ -351,42 +387,6 @@
             "Plastic Boxes"
           ],
           "source": "price-book"
-        },
-        {
-          "id": "qty_single_gang_cut_in_box",
-          "name": "Single Gang Cut-In Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Cut-in boxes",
-          "model": "P&S S118W",
-          "pn": "28560",
-          "pns": [
-            "28560",
-            "25560"
-          ],
-          "aliases": [
-            "1-gang plastic old-work box",
-            "1-gang plastic old-work box"
-          ],
-          "source": "mapped"
-        },
-        {
-          "id": "qty_two_gang_cut_in_box",
-          "name": "Two Gang Cut-In Box",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Cut-in boxes",
-          "model": "P&S S232W",
-          "pn": "25581",
-          "pns": [
-            "25581"
-          ],
-          "aliases": [
-            "2-gang cut-in box, plastic old-work"
-          ],
-          "source": "mapped"
         },
         {
           "id": "qty_4in_halo_can_light",
@@ -559,7 +559,7 @@
         },
         {
           "id": "qty_pb_slider_adjustable_remodel_box_allied",
-          "name": "slider / adjustable remodel box · ALLIED",
+          "name": "slider / adjustable remodel box \u00b7 ALLIED",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -577,7 +577,7 @@
         },
         {
           "id": "qty_pb_slider_adjustable_remodel_box_allied_sb2",
-          "name": "slider / adjustable remodel box · ALLIED SB2",
+          "name": "slider / adjustable remodel box \u00b7 ALLIED SB2",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -2988,7 +2988,7 @@
         },
         {
           "id": "qty_pb_2_galvanized_rigid_steel_conduit_echo_electric_grc_2_echo",
-          "name": "2\" galvanized rigid steel conduit – Echo Electric",
+          "name": "2\" galvanized rigid steel conduit \u2013 Echo Electric",
           "unit": "ft",
           "step": 10,
           "note": "",
@@ -2997,7 +2997,7 @@
           "pn": "",
           "pns": [],
           "aliases": [
-            "2\" galvanized rigid steel conduit – Echo Electric",
+            "2\" galvanized rigid steel conduit \u2013 Echo Electric",
             "Conduit"
           ],
           "source": "price-book"
@@ -3040,7 +3040,7 @@
         },
         {
           "id": "qty_pb_3_4_in_rigid_lb_conduit_body_rigid_lb_3_4_a",
-          "name": "3/4 in rigid LB conduit body · RIGID LB 3/4 A",
+          "name": "3/4 in rigid LB conduit body \u00b7 RIGID LB 3/4 A",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -3058,7 +3058,7 @@
         },
         {
           "id": "qty_pb_3_4_in_rigid_lb_conduit_body_rigid_lb_3_4_b",
-          "name": "3/4 in rigid LB conduit body · RIGID LB 3/4 B",
+          "name": "3/4 in rigid LB conduit body \u00b7 RIGID LB 3/4 B",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4081,7 +4081,7 @@
         },
         {
           "id": "qty_pb_pvc_conduit_end_cap_pvc_cap",
-          "name": "PVC conduit end cap · PVC CAP",
+          "name": "PVC conduit end cap \u00b7 PVC CAP",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4101,7 +4101,7 @@
         },
         {
           "id": "qty_pb_pvc_conduit_end_cap_pvc_cap2",
-          "name": "PVC conduit end cap · PVC CAP2",
+          "name": "PVC conduit end cap \u00b7 PVC CAP2",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4155,7 +4155,7 @@
         },
         {
           "id": "qty_pb_pvc_service_head_weatherhead_brdgport_1256",
-          "name": "PVC service head / weatherhead · BRDGPORT 1256",
+          "name": "PVC service head / weatherhead \u00b7 BRDGPORT 1256",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4173,7 +4173,7 @@
         },
         {
           "id": "qty_pb_pvc_service_head_weatherhead_pvc_1_1_4",
-          "name": "PVC service head / weatherhead · PVC 1-1/4",
+          "name": "PVC service head / weatherhead \u00b7 PVC 1-1/4",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4340,42 +4340,6 @@
           "source": "price-book"
         },
         {
-          "id": "qty_pb_bridgeport_664_dc2_1_1_4_2_screw_ser_cable_connector_664_dc2",
-          "name": "Bridgeport 664-DC2 1-1/4\" 2-screw SER cable connector",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Fittings",
-          "model": "664-DC2",
-          "pn": "23309",
-          "pns": [
-            "23309"
-          ],
-          "aliases": [
-            "Bridgeport 664-DC2 1-1/4\" 2-screw SER cable connector",
-            "Conduit Fittings"
-          ],
-          "source": "price-book"
-        },
-        {
-          "id": "qty_pb_bridgeport_666_dc2_2_2_screw_ser_cable_connector_666_dc2",
-          "name": "Bridgeport 666-DC2 2\" 2-screw SER cable connector",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Fittings",
-          "model": "666-DC2",
-          "pn": "23325",
-          "pns": [
-            "23325"
-          ],
-          "aliases": [
-            "Bridgeport 666-DC2 2\" 2-screw SER cable connector",
-            "Conduit Fittings"
-          ],
-          "source": "price-book"
-        },
-        {
           "id": "qty_pb_bridgeport_1520_dc_1_2_offset_nipple_brdgport_1520_dc",
           "name": "Bridgeport 1520-DC 1/2\" offset nipple",
           "unit": "ea",
@@ -4430,44 +4394,8 @@
           "source": "price-book"
         },
         {
-          "id": "qty_pb_seu_service_entrance_connector_brdgport_674_dc2",
-          "name": "SEU service-entrance connector · BRDGPORT 674-DC2",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Fittings",
-          "model": "BRDGPORT 674-DC2",
-          "pn": "23344",
-          "pns": [
-            "23344"
-          ],
-          "aliases": [
-            "SEU service-entrance connector",
-            "Wire & Cable"
-          ],
-          "source": "price-book"
-        },
-        {
-          "id": "qty_pb_seu_service_entrance_connector_brdgport_676_dc2",
-          "name": "SEU service-entrance connector · BRDGPORT 676-DC2",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Fittings",
-          "model": "BRDGPORT 676-DC2",
-          "pn": "23354",
-          "pns": [
-            "23354"
-          ],
-          "aliases": [
-            "SEU service-entrance connector",
-            "Wire & Cable"
-          ],
-          "source": "price-book"
-        },
-        {
           "id": "qty_pb_seu_service_entrance_connector_brdgport_766_4",
-          "name": "SEU service-entrance connector · BRDGPORT 766-4",
+          "name": "SEU service-entrance connector \u00b7 BRDGPORT 766-4",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4485,7 +4413,7 @@
         },
         {
           "id": "qty_pb_squeeze_box_connector_brdgport_412_dc2",
-          "name": "squeeze / box connector · BRDGPORT 412-DC2",
+          "name": "squeeze / box connector \u00b7 BRDGPORT 412-DC2",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4503,7 +4431,7 @@
         },
         {
           "id": "qty_pb_squeeze_box_connector_brdgport_601_dc2",
-          "name": "squeeze / box connector · BRDGPORT 601-DC2",
+          "name": "squeeze / box connector \u00b7 BRDGPORT 601-DC2",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4734,7 +4662,7 @@
         },
         {
           "id": "qty_pb_steel_city_4_pancake_box_stl_cty_56111",
-          "name": "Steel City 4\" pancake box · STL-CTY 56111",
+          "name": "Steel City 4\" pancake box \u00b7 STL-CTY 56111",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4752,7 +4680,7 @@
         },
         {
           "id": "qty_pb_steel_city_4_pancake_box_stl_cty_56111_cfb",
-          "name": "Steel City 4\" pancake box · STL-CTY 56111-CFB",
+          "name": "Steel City 4\" pancake box \u00b7 STL-CTY 56111-CFB",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4980,7 +4908,7 @@
         },
         {
           "id": "qty_pb_4_square_blank_cover_108a",
-          "name": "4\" square blank cover · 108a",
+          "name": "4\" square blank cover \u00b7 108a",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -4998,7 +4926,7 @@
         },
         {
           "id": "qty_pb_4_square_blank_cover_p_s_4sbc",
-          "name": "4\" square blank cover · P&S 4SBC",
+          "name": "4\" square blank cover \u00b7 P&S 4SBC",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5016,7 +4944,7 @@
         },
         {
           "id": "qty_pb_4_square_blank_cover_stl_cty_52c17_25",
-          "name": "4\" square blank cover · STL-CTY 52C17-25",
+          "name": "4\" square blank cover \u00b7 STL-CTY 52C17-25",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5088,7 +5016,7 @@
         },
         {
           "id": "qty_pb_raised_single_gfci_device_cover_4_sq_stl_cty_58016",
-          "name": "raised single GFCI device cover (4\" sq) · STL-CTY 58016",
+          "name": "raised single GFCI device cover (4\" sq) \u00b7 STL-CTY 58016",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5106,7 +5034,7 @@
         },
         {
           "id": "qty_pb_raised_single_gfci_device_cover_4_sq_stl_cty_rs16cc",
-          "name": "raised single GFCI device cover (4\" sq) · STL-CTY RS16CC",
+          "name": "raised single GFCI device cover (4\" sq) \u00b7 STL-CTY RS16CC",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5267,7 +5195,7 @@
         },
         {
           "id": "qty_pb_siding_mounting_block_nm_box_arl_8141f",
-          "name": "siding mounting block / NM box · ARL 8141F",
+          "name": "siding mounting block / NM box \u00b7 ARL 8141F",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5285,7 +5213,7 @@
         },
         {
           "id": "qty_pb_siding_mounting_block_nm_box_arl_fs8141",
-          "name": "siding mounting block / NM box · ARL FS8141",
+          "name": "siding mounting block / NM box \u00b7 ARL FS8141",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5359,7 +5287,7 @@
         },
         {
           "id": "qty_pb_weatherproof_blank_cover_p_s_wpb1",
-          "name": "weatherproof blank cover · P&S WPB1",
+          "name": "weatherproof blank cover \u00b7 P&S WPB1",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5377,7 +5305,7 @@
         },
         {
           "id": "qty_pb_weatherproof_blank_cover_p_s_wpb2",
-          "name": "weatherproof blank cover · P&S WPB2",
+          "name": "weatherproof blank cover \u00b7 P&S WPB2",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -5849,7 +5777,7 @@
         },
         {
           "id": "qty_pb_4_0_4_0_4_0_2_0_ser_aluminum_ser_4_0_3_w_grd_al",
-          "name": "4/0-4/0-4/0-2/0 SER aluminum · SER 4/0-3 w/grd Al",
+          "name": "4/0-4/0-4/0-2/0 SER aluminum \u00b7 SER 4/0-3 w/grd Al",
           "unit": "ft",
           "step": 25,
           "note": "",
@@ -5867,7 +5795,7 @@
         },
         {
           "id": "qty_pb_4_0_4_0_4_0_2_0_ser_aluminum_ser_4_0_3_w_grd_al_rnd",
-          "name": "4/0-4/0-4/0-2/0 SER aluminum · SER 4/0-3 w/grd Al rnd",
+          "name": "4/0-4/0-4/0-2/0 SER aluminum \u00b7 SER 4/0-3 w/grd Al rnd",
           "unit": "ft",
           "step": 25,
           "note": "",
@@ -6152,7 +6080,7 @@
         },
         {
           "id": "qty_pb_insulated_multi_tap_connector_ilsco_pbts_2_1_0",
-          "name": "insulated multi-tap connector · ILSCO PBTS-2-1/0",
+          "name": "insulated multi-tap connector \u00b7 ILSCO PBTS-2-1/0",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6170,7 +6098,7 @@
         },
         {
           "id": "qty_pb_insulated_multi_tap_connector_ilsco_pbts_3_1_0",
-          "name": "insulated multi-tap connector · ILSCO PBTS-3-1/0",
+          "name": "insulated multi-tap connector \u00b7 ILSCO PBTS-3-1/0",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6599,7 +6527,7 @@
         },
         {
           "id": "qty_pb_nylon_cable_tie_3m_ct6nt18_c",
-          "name": "nylon cable tie · 3M CT6NT18-C",
+          "name": "nylon cable tie \u00b7 3M CT6NT18-C",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6617,7 +6545,7 @@
         },
         {
           "id": "qty_pb_nylon_cable_tie_3m_ct8bks50_c",
-          "name": "nylon cable tie · 3M CT8BKS50-C",
+          "name": "nylon cable tie \u00b7 3M CT8BKS50-C",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6635,7 +6563,7 @@
         },
         {
           "id": "qty_pb_nylon_cable_tie_3m_ct11bk50_c",
-          "name": "nylon cable tie · 3M CT11BK50-C",
+          "name": "nylon cable tie \u00b7 3M CT11BK50-C",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6653,7 +6581,7 @@
         },
         {
           "id": "qty_pb_nylon_cable_tie_3m_ctb75x75nta_c",
-          "name": "nylon cable tie · 3M CTB75X75NTA-C",
+          "name": "nylon cable tie \u00b7 3M CTB75X75NTA-C",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6960,7 +6888,7 @@
         },
         {
           "id": "qty_pb_ground_rod_blkbrn_w128",
-          "name": "ground rod · BLKBRN W128",
+          "name": "ground rod \u00b7 BLKBRN W128",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6978,7 +6906,7 @@
         },
         {
           "id": "qty_pb_ground_rod_caddy_sp58",
-          "name": "ground rod · CADDY SP58",
+          "name": "ground rod \u00b7 CADDY SP58",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -6996,7 +6924,7 @@
         },
         {
           "id": "qty_pb_grounding_terminal_bridge_bonding_bar_arl_gb5",
-          "name": "grounding terminal bridge / bonding bar · ARL GB5",
+          "name": "grounding terminal bridge / bonding bar \u00b7 ARL GB5",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7014,7 +6942,7 @@
         },
         {
           "id": "qty_pb_grounding_terminal_bridge_bonding_bar_arl_gbs",
-          "name": "grounding terminal bridge / bonding bar · ARL GBS",
+          "name": "grounding terminal bridge / bonding bar \u00b7 ARL GBS",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7194,7 +7122,7 @@
         },
         {
           "id": "qty_pb_ship_auger_bit_ideal_36_624",
-          "name": "ship auger bit · IDEAL 36-624",
+          "name": "ship auger bit \u00b7 IDEAL 36-624",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7213,7 +7141,7 @@
         },
         {
           "id": "qty_pb_ship_auger_bit_ideal_36_634",
-          "name": "ship auger bit · IDEAL 36-634",
+          "name": "ship auger bit \u00b7 IDEAL 36-634",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7417,7 +7345,7 @@
         },
         {
           "id": "qty_pb_knockout_plug_brdgport_1691",
-          "name": "knockout plug · BRDGPORT 1691",
+          "name": "knockout plug \u00b7 BRDGPORT 1691",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7435,7 +7363,7 @@
         },
         {
           "id": "qty_pb_knockout_plug_brdgport_1692",
-          "name": "knockout plug · BRDGPORT 1692",
+          "name": "knockout plug \u00b7 BRDGPORT 1692",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7453,7 +7381,7 @@
         },
         {
           "id": "qty_pb_knockout_plug_brdgport_1693",
-          "name": "knockout plug · BRDGPORT 1693",
+          "name": "knockout plug \u00b7 BRDGPORT 1693",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7474,6 +7402,78 @@
     {
       "name": "Service",
       "items": [
+        {
+          "id": "qty_pb_bridgeport_664_dc2_1_1_4_2_screw_ser_cable_connector_664_dc2",
+          "name": "Bridgeport 664-DC2 1-1/4\" 2-screw SER cable connector",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Service connectors",
+          "model": "664-DC2",
+          "pn": "23309",
+          "pns": [
+            "23309"
+          ],
+          "aliases": [
+            "Bridgeport 664-DC2 1-1/4\" 2-screw SER cable connector",
+            "Conduit Fittings"
+          ],
+          "source": "price-book"
+        },
+        {
+          "id": "qty_pb_bridgeport_666_dc2_2_2_screw_ser_cable_connector_666_dc2",
+          "name": "Bridgeport 666-DC2 2\" 2-screw SER cable connector",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Service connectors",
+          "model": "666-DC2",
+          "pn": "23325",
+          "pns": [
+            "23325"
+          ],
+          "aliases": [
+            "Bridgeport 666-DC2 2\" 2-screw SER cable connector",
+            "Conduit Fittings"
+          ],
+          "source": "price-book"
+        },
+        {
+          "id": "qty_pb_seu_service_entrance_connector_brdgport_674_dc2",
+          "name": "SEU service-entrance connector \u00b7 BRDGPORT 674-DC2",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Service connectors",
+          "model": "BRDGPORT 674-DC2",
+          "pn": "23344",
+          "pns": [
+            "23344"
+          ],
+          "aliases": [
+            "SEU service-entrance connector",
+            "Wire & Cable"
+          ],
+          "source": "price-book"
+        },
+        {
+          "id": "qty_pb_seu_service_entrance_connector_brdgport_676_dc2",
+          "name": "SEU service-entrance connector \u00b7 BRDGPORT 676-DC2",
+          "unit": "ea",
+          "step": 1,
+          "note": "",
+          "group": "Service connectors",
+          "model": "BRDGPORT 676-DC2",
+          "pn": "23354",
+          "pns": [
+            "23354"
+          ],
+          "aliases": [
+            "SEU service-entrance connector",
+            "Wire & Cable"
+          ],
+          "source": "price-book"
+        },
         {
           "id": "qty_pb_siemens_50a_spa_panel_si_w0408l1125spa50",
           "name": "Siemens 50A spa panel",
@@ -7602,7 +7602,7 @@
         },
         {
           "id": "qty_pb_milbank_200a_meter_socket_milb_u6281_xl_200_5t9_ams",
-          "name": "Milbank 200A meter socket · MILB U6281-XL-200-5T9-AMS",
+          "name": "Milbank 200A meter socket \u00b7 MILB U6281-XL-200-5T9-AMS",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -7620,7 +7620,7 @@
         },
         {
           "id": "qty_pb_milbank_200a_meter_socket_milb_u9551_rxl_qg_5t9_ams",
-          "name": "Milbank 200A meter socket · MILB U9551-RXL-QG-5T9-AMS",
+          "name": "Milbank 200A meter socket \u00b7 MILB U9551-RXL-QG-5T9-AMS",
           "unit": "ea",
           "step": 1,
           "note": "",

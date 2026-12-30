@@ -46,6 +46,26 @@ test("catalog generation keeps existing ids, drops prices, and merges duplicate 
   assert.equal(report.skipped.length, 0);
 });
 
+test("service connectors and gang boxes stay in the requested menu order", () => {
+  const service = catalog.menus.find((menu) => menu.name === "Service").items;
+  const connectors = service.filter((item) => item.group === "Service connectors");
+  assert.deepEqual(connectors.map((item) => item.id), [
+    "qty_pb_bridgeport_664_dc2_1_1_4_2_screw_ser_cable_connector_664_dc2",
+    "qty_pb_bridgeport_666_dc2_2_2_screw_ser_cable_connector_666_dc2",
+    "qty_pb_seu_service_entrance_connector_brdgport_674_dc2",
+    "qty_pb_seu_service_entrance_connector_brdgport_676_dc2"
+  ]);
+  const conduit = catalog.menus.find((menu) => menu.name === "Conduit").items;
+  assert.equal(conduit.some((item) => connectors.some((row) => row.id === item.id)), false);
+  const rough = catalog.menus.find((menu) => menu.name === "Rough In").items;
+  assert.deepEqual(rough.filter((item) => item.group === "Plastic boxes").slice(0, 4).map((item) => item.name), [
+    "Single Gang Plastic Box", "Two Gang Plastic Box", "Three Gang Plastic Box", "Four Gang Plastic Box"
+  ]);
+  assert.deepEqual(rough.filter((item) => item.group === "Cut-in boxes").slice(0, 3).map((item) => item.name), [
+    "Single Gang Cut-In Box", "Two Gang Cut-In Box", "3-gang plastic old-work box"
+  ]);
+});
+
 test("shipped catalog has every old id, about 400 items, and no prices", () => {
   const ids = new Set(catalog.menus.flatMap((menu) => menu.items.map((item) => item.id)));
   for (const cat of existing) {

@@ -13,7 +13,7 @@ var MATERIAL_HEADERS = [
 
 var SCOPE_HEADERS = ["jobId", "address", "lat", "lng", "contractor", "tasksJson", "updatedAt"];
 
-var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt", "pmPhone", "customerName", "customerPhone", "lockboxCode"];
+var JOB_HEADERS = ["jobId", "address", "client", "projectManager", "status", "createdAt", "updatedAt", "pmPhone", "customerName", "customerPhone", "lockboxCode", "proposalNumber", "proposalAmount", "restoreStatus"];
 var JOB_TEXT_HEADERS = ["pmPhone", "customerPhone", "lockboxCode"];
 var TRACKER_HEADERS = ["itemId", "jobId", "text", "category", "status", "note", "addedBy", "addedByName", "addedAt", "updatedAt", "doneBy", "doneAt"];
 var TRACKER_CATEGORIES = { Trim: true, "Startup/Fire-up": true, Inspection: true, "Waiting on others": true, Other: true };
@@ -1391,8 +1391,17 @@ function publicJobRecord(row) {
     customerName: jobFieldText(row.customerName, 120),
     customerPhone: jobFieldText(row.customerPhone, 40),
     lockboxCode: jobFieldText(row.lockboxCode, 40),
-    status: row.status === "archived" ? "archived" : (row.status === "filed" ? "filed" : "active")
+    proposalNumber: jobFieldText(row.proposalNumber || row.proposal_number, 40),
+    proposalAmount: jobFieldText(row.proposalAmount || row.amount, 40),
+    restoreStatus: jobFieldText(row.restoreStatus, 20),
+    status: row.status === "archived" ? "archived" : (row.status === "filed" ? "filed" : (row.status === "proposal" ? "proposal" : "active"))
   };
+}
+
+function jobStatusOf(value, fallback) {
+  var status = String(value || "").trim().toLowerCase();
+  if (status === "proposal" || status === "active" || status === "filed" || status === "archived") return status;
+  return fallback || "active";
 }
 
 function upsertJobRecord(jobs, input, now) {
@@ -1420,7 +1429,10 @@ function upsertJobRecord(jobs, input, now) {
       customerName: keptJobField(input, "customerName", found, 120),
       customerPhone: keptJobField(input, "customerPhone", found, 40),
       lockboxCode: keptJobField(input, "lockboxCode", found, 40),
-      status: "active",
+      proposalNumber: (input.proposalNumber != null || input.proposal_number != null) ? jobFieldText(input.proposalNumber || input.proposal_number, 40) : jobFieldText(found.proposalNumber, 40),
+      proposalAmount: (input.proposalAmount != null || input.amount != null) ? jobFieldText(input.proposalAmount || input.amount, 40) : jobFieldText(found.proposalAmount, 40),
+      restoreStatus: String(found.restoreStatus || ""),
+      status: input.status != null ? jobStatusOf(input.status, found.status || "active") : jobStatusOf(found.status, "active"),
       createdAt: found.createdAt || now,
       updatedAt: now
     };
@@ -1447,7 +1459,10 @@ function upsertJobRecord(jobs, input, now) {
     customerName: keptJobField(input, "customerName", prior, 120),
     customerPhone: keptJobField(input, "customerPhone", prior, 40),
     lockboxCode: keptJobField(input, "lockboxCode", prior, 40),
-    status: "active",
+    proposalNumber: jobFieldText(input.proposalNumber || input.proposal_number, 40),
+    proposalAmount: jobFieldText(input.proposalAmount || input.amount, 40),
+    restoreStatus: "",
+    status: jobStatusOf(input.status, "active"),
     createdAt: prior && prior.createdAt ? prior.createdAt : now,
     updatedAt: now
   };
@@ -1464,7 +1479,26 @@ function archiveJobRecord(jobs, jobId, now) {
     found = true;
     var copy = {};
     Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.restoreStatus = row.status === "archived" ? (row.restoreStatus || "active") : (row.status || "active");
     copy.status = "archived";
+    copy.updatedAt = now;
+    return copy;
+  });
+  if (!found) return { ok: false, reason: "unknown-job" };
+  return { ok: true, jobs: next };
+}
+
+function restoreJobRecord(jobs, jobId, now) {
+  var id = String(jobId || "");
+  var found = false;
+  var next = (jobs || []).map(function (row) {
+    if (!row || row.jobId !== id) return row;
+    found = true;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.status = jobStatusOf(row.restoreStatus, "active");
+    if (copy.status === "archived") copy.status = "active";
+    copy.restoreStatus = "";
     copy.updatedAt = now;
     return copy;
   });
@@ -1863,7 +1897,7 @@ function jobDetailRequest(req, deps, jobs) {
   var jobId = String((req.body && req.body.jobId) || (req.query && req.query.jobId) || "");
   if (!jobId) return { status: 400, error: "job-required" };
   var row = null;
-  for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
+  for (var i = 0; i < jobs.length; i++) if (jobs[i] && jobs[i].jobId === jobId) row = jobs[i];
   if (!row) return { status: 404, error: "unknown-job" };
   var withSchedule = !(req.body && req.body.withSchedule === false);
   var detailCache = cacheOf_(deps);
@@ -2570,18 +2604,22 @@ function handleTrackerRoute(req, deps, employee, path) {
 
 function handleJobsRoute(req, deps, employee, path) {
   var crewEdit = deps.jobsCrewEdit && deps.jobsCrewEdit() === true;
-  var editing = path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile";
+  var editing = path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/restore" || path === "/api/jobs/file" || path === "/api/jobs/unfile";
   var jobsRead = editing ? { rows: (deps.listJobs ? deps.listJobs() : []), cache: "off" } : cachedJobRows_(deps);
   var jobs = jobsRead.rows;
   if ((req.method === "GET" || req.method === "POST") && path === "/api/jobs") {
     return {
       status: 200,
-      jobs: jobs.filter(function (row) { return row && row.status !== "archived"; }).map(publicJobRecord),
+      jobs: jobs.filter(function (row) {
+        if (!row || row.status === "archived") return !!(req.body && req.body.includeArchived) && row && row.status === "archived";
+        if (row.status === "proposal") return !!(req.body && req.body.includeProposals);
+        return true;
+      }).map(publicJobRecord),
       canEdit: canEditJobs(employee, crewEdit),
       timing: { cache: jobsRead.cache }
     };
   }
-  if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/file" || path === "/api/jobs/unfile")) {
+  if (req.method === "POST" && (path === "/api/jobs/upsert" || path === "/api/jobs/archive" || path === "/api/jobs/restore" || path === "/api/jobs/file" || path === "/api/jobs/unfile")) {
     if (!canEditJobs(employee, crewEdit)) return { status: 403, error: "owner-only" };
     if (!deps.saveJobs) return { status: 500, error: "jobs-not-ready" };
     var now = new Date().toISOString();
@@ -2589,6 +2627,13 @@ function handleJobsRoute(req, deps, employee, path) {
       var archived = archiveJobRecord(jobs, req.body && req.body.jobId, now);
       if (!archived.ok) return { status: 400, error: archived.reason };
       deps.saveJobs(archived.jobs);
+      bumpJobsEpoch(deps);
+      return { status: 200, ok: true };
+    }
+    if (path === "/api/jobs/restore") {
+      var restored = restoreJobRecord(jobs, req.body && req.body.jobId, now);
+      if (!restored.ok) return { status: 400, error: restored.reason };
+      deps.saveJobs(restored.jobs);
       bumpJobsEpoch(deps);
       return { status: 200, ok: true };
     }
@@ -2818,7 +2863,7 @@ function photoJobFromRequest(req, deps, urlContractor, urlJob) {
   var row = null;
   if (jobId) {
     for (var i = 0; i < jobs.length; i++) {
-      if (jobs[i] && jobs[i].jobId === jobId && jobs[i].status !== "archived") row = jobs[i];
+      if (jobs[i] && jobs[i].jobId === jobId) row = jobs[i];
     }
   }
   if (!row && urlJob) {

@@ -3,15 +3,18 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { materialPayload } from "../js/device-config.js";
 import { jobIdForLabel } from "../js/ids.js";
-import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, mergeServerJobs, publicJob, rememberJob, serverFailure, telHref } from "../js/jobs.js";
+import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, matchingJobs, mergeServerJobs, publicJob, rememberJob, serverFailure, telHref } from "../js/jobs.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
 test("the materials form picks a shared job and can mark a list as trim", () => {
-  assert.match(html, /<select id="h_address"/);
+  assert.match(html, /<input[^>]*id="h_address"/);
+  assert.match(html, /id="h_contractor"/);
+  assert.match(html, /id="h_job_pick"/);
   assert.match(html, /id="h_list_kind"/);
   assert.match(html, /Trim \(return visit\)/);
-  assert.equal(/<input[^>]*id="h_address"/.test(html), false);
+  assert.match(html, /Job Address: " \+ s\.address/);
+  assert.match(html, /Contractor: " \+ s\.contractor/);
   assert.match(html, /listId: activeId/);
   assert.match(html, /listKind: listKind\(\)/);
   const payload = materialPayload({
@@ -54,7 +57,8 @@ test("server jobs replace the same id and the materials picker uses that list", 
     status: "archived"
   }];
   const merged = mergeServerJobs(typed, server);
-  assert.equal(merged.jobs.length, 2);
+  assert.equal(merged.jobs.length, 3);
+  assert.equal(merged.jobs.some((job) => job.jobId === "job_old" && job.status === "archived"), true);
   const renamed = merged.jobs.find((job) => job.jobId === server[0].jobId);
   assert.equal(renamed.jobLabel, "123 Main Street");
   assert.equal(renamed.client, "BluSky");
@@ -67,13 +71,15 @@ test("server jobs replace the same id and the materials picker uses that list", 
   assert.equal(telHref("call Mary"), "");
   assert.equal(renamed.source, "server");
   assert.equal(merged.jobs.some((job) => job.jobLabel === "Shop"), true);
-  assert.equal(merged.jobs.some((job) => job.jobLabel === "Old Place"), false);
+  assert.equal(merged.jobs.some((job) => job.jobLabel === "Old Place"), true);
   assert.deepEqual(jobsForMaterials(merged).map((job) => job.jobLabel), ["123 Main Street"]);
   assert.deepEqual(jobsForMaterials(merged, []).map((job) => job.jobId), []);
   assert.equal(jobsForMaterials(typed).length, 2);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", latitude: 38 }).latitude, undefined);
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "archived" }).status, "archived");
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "filed" }).status, "filed");
+  assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "proposal" }).status, "proposal");
+  assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "archived" }).status, "archived");
 });
 
 test("jobs group by contractor folder and filed jobs stay out of the materials picker", () => {
@@ -83,9 +89,11 @@ test("jobs group by contractor folder and filed jobs stay out of the materials p
   }
   rows.push({ jobId: "job_home", jobLabel: "9 Pine St", client: "", status: "active", source: "server" });
   rows.push({ jobId: "job_done", jobLabel: "3 Elm St", client: "BluSky Restoration", status: "filed", source: "server" });
+  rows.push({ jobId: "job_bid", jobLabel: "4 Oak St", client: "BluSky Restoration", status: "proposal", proposalNumber: "JR10001", source: "server" });
   const groups = groupJobsByContractor(rows);
   const blu = groups.find((group) => group.folder === "BluSky");
   assert.equal(blu.active.length, 12);
+  assert.equal(blu.proposals.length, 1);
   assert.equal(blu.filed.length, 1);
   assert.equal(groups.find((group) => group.folder === "Homeowners").active.length, 1);
   const book = { jobs: rows };
@@ -117,7 +125,16 @@ test("tapping a scope job opens its card at once, scrolls to it, and reports fai
   assert.equal(/findScopeByJob\(openJobId\)/.test(ui), false);
 });
 
-test("refreshing the job picker does not add a second Choose a job row", () => {
+test("a typed address can match a listed job without forcing a pick", () => {
+  const jobs = [
+    { jobId: "job_doral", jobLabel: "414 Doral Dr", client: "Collison Contracting" },
+    { jobId: "job_pool", jobLabel: "Pool House, Town and Country, MO", client: "Collison Contracting" }
+  ];
+  const hits = matchingJobs(jobs, "414 Doral");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].jobId, "job_doral");
+  assert.equal(matchingJobs(jobs, "no such street").length, 0);
   const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
-  assert.match(ui, /const previousAddress = previousId && previousOpt \?/);
+  assert.match(ui, /h_job_pick/);
+  assert.match(ui, /list\(\) \{ return jobsForMaterials/);
 });
