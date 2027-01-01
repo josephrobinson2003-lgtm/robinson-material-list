@@ -133,11 +133,19 @@ function saveScope_(record) {
 }
 
 function readPto_() {
-  return readSheet_("Pto", PTO_HEADERS);
+  return collapsePtoRows(readSheet_("Pto", PTO_HEADERS));
 }
 
 function savePto_(rows) {
-  saveRows_("Pto", PTO_HEADERS, rows);
+  var clean = collapsePtoRows(rows);
+  saveRows_("Pto", PTO_HEADERS, clean);
+  var sheet = openTab_("Pto", PTO_HEADERS);
+  var width = Math.max(sheet.getLastColumn(), 1);
+  var head = sheet.getRange(1, 1, 1, width).getValues()[0];
+  for (var i = 0; i < head.length; i++) {
+    if (String(head[i]) !== "date") continue;
+    sheet.getRange(1, i + 1, Math.max(sheet.getMaxRows(), 1), 1).setNumberFormat("@");
+  }
 }
 
 function saveRows_(name, headers, rows) {

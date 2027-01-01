@@ -32,7 +32,7 @@ var JOB_BLOCK_END = "--- end Robinson Electrical ---";
 
 var PTO_HEADERS = [
   "requestId", "employeeId", "employeeName", "date", "hours", "status",
-  "calendarEventId", "createdAt", "cancelledAt", "notifiedAt", "kind"
+  "calendarEventId", "createdAt", "cancelledAt", "notifiedAt", "kind", "groupId"
 ];
 var PTO_OWNER_EMAIL = "RobinsonElectricalLlc@gmail.com";
 var PTO_DAY_HOURS = 8;
@@ -284,6 +284,44 @@ function payWeekContaining(dutyDate) {
 function reportWeekFromDutyDate(dutyDate) {
   var anchor = weekdayOfDutyDate(dutyDate) === "Sun" ? addCalendarDays(dutyDate, -1) : dutyDate;
   return payWeekContaining(anchor);
+}
+
+/** Sheet date cells come back as Date objects or as strings like
+ * "Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)". Always YYYY-MM-DD in Chicago. */
+function normalizePtoDate(value) {
+  if (value == null || value === "") return "";
+  if (Object.prototype.toString.call(value) === "[object Date]" && !isNaN(value.getTime())) return dutyDateInChicago(value);
+  var text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(text)) {
+    var iso = new Date(text);
+    if (!isNaN(iso.getTime())) return dutyDateInChicago(iso);
+  }
+  var parsed = new Date(text);
+  if (!isNaN(parsed.getTime())) return dutyDateInChicago(parsed);
+  return "";
+}
+
+function ptoGroupId(row) {
+  var group = String((row && row.groupId) || "").trim();
+  if (group) return group;
+  return String((row && row.requestId) || "");
+}
+
+/** Keep the last row for each requestId, and store every date as YYYY-MM-DD. */
+function collapsePtoRows(rows) {
+  var order = [];
+  var byId = {};
+  (rows || []).forEach(function (row) {
+    if (!row || !row.requestId) return;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.date = normalizePtoDate(copy.date);
+    copy.groupId = String(copy.groupId || "");
+    if (!byId[copy.requestId]) order.push(copy.requestId);
+    byId[copy.requestId] = copy;
+  });
+  return order.map(function (id) { return byId[id]; });
 }
 
 function dutyDateInChicago(date) {
@@ -987,13 +1025,14 @@ function publicPtoStatus(status) {
 function publicPtoRow(row) {
   return {
     requestId: row.requestId,
-    date: String(row.date || ""),
+    date: normalizePtoDate(row.date),
     hours: Number(row.hours) || 0,
     status: publicPtoStatus(row.status),
     kind: ptoKind(row),
     calendarEventId: row.calendarEventId || "",
     createdAt: row.createdAt || "",
-    cancelledAt: row.cancelledAt || ""
+    cancelledAt: row.cancelledAt || "",
+    groupId: ptoGroupId(row)
   };
 }
 
@@ -1001,10 +1040,11 @@ function publicPtoPending(row) {
   return {
     requestId: row.requestId,
     employeeName: String(row.employeeName || ""),
-    date: String(row.date || ""),
+    date: normalizePtoDate(row.date),
     hours: Number(row.hours) || 0,
     kind: ptoKind(row),
-    status: "pending"
+    status: "pending",
+    groupId: ptoGroupId(row)
   };
 }
 
@@ -1019,9 +1059,41 @@ function ptoLeadDays(today, date) {
   return daysUntil;
 }
 
+function ptoPendingHours(rows, employeeId, policy, asOf, kind) {
+  var window = policy && policy.configured ? ptoYearWindow(policy.renewalDate, asOf) : null;
+  var sum = 0;
+  (rows || []).forEach(function (row) {
+    if (!row || row.employeeId !== employeeId || row.status !== "pending") return;
+    if (ptoKind(row) !== kind) return;
+    var date = normalizePtoDate(row.date);
+    if (window && (date < window.start || date >= window.end)) return;
+    sum += Number(row.hours) || 0;
+  });
+  return Math.round(sum * 100) / 100;
+}
+
+function ptoBlockFits(rows, employee, policy, days, kind, today, ignoreIds) {
+  var balance = ptoBalance(rows, employee.employeeId, policy, today);
+  if (!balance.configured) return { ok: false, reason: "pto-not-set" };
+  var need = 0;
+  (days || []).forEach(function (day) { need += Number(day.hours) || 0; });
+  var left = kind === "holiday" ? balance.holidayRemainingHours : balance.remainingHours;
+  var pending = ptoPendingHours(rows, employee.employeeId, policy, today, kind);
+  var ignore = {};
+  (ignoreIds || []).forEach(function (id) { ignore[id] = true; });
+  (rows || []).forEach(function (row) {
+    if (!row || !ignore[row.requestId] || row.status !== "pending" || ptoKind(row) !== kind) return;
+    pending -= Number(row.hours) || 0;
+  });
+  if (need > (left - pending) + 0.001) return { ok: false, reason: "not-enough-balance" };
+  return { ok: true };
+}
+
 function buildPtoSchedule(rows, employee, body, today) {
   body = body || {};
-  var date = String(body.date || "");
+  rows = collapsePtoRows(rows);
+  if (body.days && body.days.length) return buildPtoGroupSchedule(rows, employee, body, today);
+  var date = normalizePtoDate(body.date);
   var hours = Number(body.hours);
   var requestId = String(body.requestId || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, reason: "date-required" };
@@ -1030,52 +1102,143 @@ function buildPtoSchedule(rows, employee, body, today) {
   if (!requestId) return { ok: false, reason: "request-required" };
   var mine = (rows || []).filter(function (row) { return row && row.employeeId === employee.employeeId; });
   for (var i = 0; i < mine.length; i++) {
-    if (mine[i].status !== "cancelled" && mine[i].status !== "denied" && String(mine[i].date) === date && mine[i].requestId !== requestId) {
+    if (mine[i].status !== "cancelled" && mine[i].status !== "denied" && normalizePtoDate(mine[i].date) === date && mine[i].requestId !== requestId) {
       return { ok: false, reason: "already-scheduled" };
     }
   }
+  var kind = body.kind === "holiday" ? "holiday" : "vacation";
+  var policy = employeePtoPolicy(employee);
+  var fits = ptoBlockFits(rows, employee, policy, [{ hours: hours }], kind, today, [requestId]);
+  if (!fits.ok) return fits;
+  var existing = null;
+  (rows || []).forEach(function (item) { if (item && item.requestId === requestId) existing = item; });
   var row = {
     requestId: requestId,
     employeeId: employee.employeeId,
     employeeName: employee.name,
     date: date,
     hours: hours,
-    status: "pending",
-    kind: (body && body.kind) === "holiday" ? "holiday" : "vacation",
-    calendarEventId: "",
-    createdAt: new Date().toISOString(),
-    cancelledAt: "",
-    notifiedAt: ""
+    status: existing && existing.status && existing.status !== "pending" ? existing.status : "pending",
+    kind: kind,
+    calendarEventId: existing ? (existing.calendarEventId || "") : "",
+    createdAt: existing && existing.createdAt ? existing.createdAt : new Date().toISOString(),
+    cancelledAt: existing ? (existing.cancelledAt || "") : "",
+    notifiedAt: existing ? (existing.notifiedAt || "") : "",
+    groupId: String(body.groupId || (existing && existing.groupId) || requestId)
   };
+  if (existing && existing.status && existing.status !== "pending" && existing.status !== "cancelled") row.status = existing.status;
   var next = (rows || []).filter(function (item) { return !item || item.requestId !== requestId; }).concat([row]);
-  return { ok: true, rows: next, row: row };
+  return { ok: true, rows: next, row: row, created: !existing, groupId: row.groupId };
 }
 
-function buildPtoCancel(rows, employee, requestId, today) {
+function buildPtoGroupSchedule(rows, employee, body, today) {
+  var days = body.days || [];
+  if (!days.length) return { ok: false, reason: "date-required" };
+  var kind = body.kind === "holiday" ? "holiday" : "vacation";
+  var groupId = String(body.groupId || "");
+  if (!groupId) return { ok: false, reason: "group-required" };
+  var prepared = [];
+  var seenDate = {};
+  var seenId = {};
+  for (var d = 0; d < days.length; d++) {
+    var date = normalizePtoDate(days[d] && days[d].date);
+    var hours = Number(days[d] && days[d].hours);
+    var requestId = String((days[d] && days[d].requestId) || "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return { ok: false, reason: "date-required" };
+    if (date < today) return { ok: false, reason: "past-date" };
+    if (!ptoHoursOk(hours)) return { ok: false, reason: "hours" };
+    if (!requestId) return { ok: false, reason: "request-required" };
+    if (seenDate[date] || seenId[requestId]) return { ok: false, reason: "already-scheduled" };
+    seenDate[date] = true;
+    seenId[requestId] = true;
+    prepared.push({ date: date, hours: hours, requestId: requestId });
+  }
+  var ignore = prepared.map(function (day) { return day.requestId; });
+  var mine = (rows || []).filter(function (row) { return row && row.employeeId === employee.employeeId; });
+  for (var i = 0; i < mine.length; i++) {
+    if (mine[i].status === "cancelled" || mine[i].status === "denied") continue;
+    if (ignore.indexOf(mine[i].requestId) !== -1) continue;
+    if (seenDate[normalizePtoDate(mine[i].date)]) return { ok: false, reason: "already-scheduled" };
+  }
+  var fits = ptoBlockFits(rows, employee, employeePtoPolicy(employee), prepared, kind, today, ignore);
+  if (!fits.ok) return fits;
+  var existingIds = {};
+  (rows || []).forEach(function (row) { if (row && row.requestId) existingIds[row.requestId] = row; });
+  var created = prepared.some(function (day) { return !existingIds[day.requestId]; });
+  var next = (rows || []).filter(function (row) { return !row || !seenId[row.requestId]; });
+  var saved = [];
+  prepared.forEach(function (day) {
+    var prior = existingIds[day.requestId];
+    var row = {
+      requestId: day.requestId,
+      employeeId: employee.employeeId,
+      employeeName: employee.name,
+      date: day.date,
+      hours: day.hours,
+      status: "pending",
+      kind: kind,
+      calendarEventId: prior ? (prior.calendarEventId || "") : "",
+      createdAt: prior && prior.createdAt ? prior.createdAt : new Date().toISOString(),
+      cancelledAt: "",
+      notifiedAt: prior ? (prior.notifiedAt || "") : "",
+      groupId: groupId
+    };
+    next.push(row);
+    saved.push(row);
+  });
+  return { ok: true, rows: next, row: saved[0], rowsSaved: saved, created: created, groupId: groupId };
+}
+
+function buildPtoCancel(rows, employee, requestId, today, groupId) {
+  rows = collapsePtoRows(rows);
+  var targetGroup = String(groupId || "");
+  if (!targetGroup && requestId) {
+    (rows || []).forEach(function (row) {
+      if (row && row.requestId === requestId) targetGroup = ptoGroupId(row);
+    });
+  }
+  if (!targetGroup) return { ok: false, status: 404, reason: "not-found" };
   var found = null;
-  var original = null;
+  var deleteEventId = "";
+  var cancelledAny = false;
+  var foreign = false;
   var next = (rows || []).map(function (row) {
-    if (!row || row.requestId !== requestId) return row;
-    original = row;
-    found = {
+    if (!row || ptoGroupId(row) !== targetGroup) return row;
+    if (row.employeeId !== employee.employeeId) { foreign = true; return row; }
+    var date = normalizePtoDate(row.date);
+    if (row.status === "cancelled" || row.status === "denied" || date < today) {
+      if (row.requestId === requestId || !requestId) found = found || row;
+      return row;
+    }
+    cancelledAny = true;
+    if (row.status === "scheduled" && row.calendarEventId) deleteEventId = row.calendarEventId;
+    var copy = {
       requestId: row.requestId,
       employeeId: row.employeeId,
       employeeName: row.employeeName,
-      date: String(row.date || ""),
+      date: date,
       hours: Number(row.hours) || 0,
       status: "cancelled",
+      kind: ptoKind(row),
       calendarEventId: row.calendarEventId || "",
       createdAt: row.createdAt || "",
       cancelledAt: new Date().toISOString(),
-      notifiedAt: row.notifiedAt || ""
+      notifiedAt: row.notifiedAt || "",
+      groupId: String(row.groupId || "")
     };
-    return found;
+    found = copy;
+    return copy;
   });
-  if (!found || original.status === "cancelled") return { ok: false, status: 404, reason: "not-found" };
-  if (found.employeeId !== employee.employeeId) return { ok: false, status: 403, reason: "employee-isolation" };
-  if (original.status === "denied") return { ok: false, status: 400, reason: "denied" };
-  if (found.date < today) return { ok: false, reason: "past-date" };
-  return { ok: true, rows: next, row: found, deleteEventId: original.status === "scheduled" ? (found.calendarEventId || "") : "" };
+  if (!cancelledAny) {
+    if (foreign && !found) return { ok: false, status: 403, reason: "employee-isolation" };
+    if (!found) return { ok: false, status: 404, reason: "not-found" };
+    if (found.employeeId && found.employeeId !== employee.employeeId) return { ok: false, status: 403, reason: "employee-isolation" };
+    return { ok: false, reason: found.status === "denied" ? "denied" : "past-date" };
+  }
+  var stillBooked = next.some(function (row) {
+    return row && ptoGroupId(row) === targetGroup && row.status === "scheduled" && row.calendarEventId;
+  });
+  return { ok: true, rows: next, row: found, deleteEventId: stillBooked ? "" : deleteEventId };
 }
 
 function ptoRemindersDue(rows, today) {
@@ -1097,31 +1260,119 @@ function ptoRemindersDue(rows, today) {
   return due;
 }
 
-function buildPtoDecision(rows, requestId, decision, today) {
+function buildPtoDecision(rows, requestId, decision, today, groupId) {
   if (decision !== "approve" && decision !== "deny") return { ok: false, reason: "decision" };
-  var found = null;
-  var original = null;
+  rows = collapsePtoRows(rows);
+  var targetGroup = String(groupId || "");
+  if (!targetGroup && requestId) {
+    (rows || []).forEach(function (row) {
+      if (row && row.requestId === requestId) targetGroup = ptoGroupId(row);
+    });
+  }
+  var chosen = [];
   var next = (rows || []).map(function (row) {
-    if (!row || row.requestId !== requestId) return row;
-    original = row;
-    found = {};
-    Object.keys(row).forEach(function (key) { found[key] = row[key]; });
-    found.status = decision === "approve" ? "scheduled" : "denied";
-    return found;
+    if (!row || ptoGroupId(row) !== targetGroup || row.status !== "pending") return row;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.date = normalizePtoDate(copy.date);
+    copy.status = decision === "approve" ? "scheduled" : "denied";
+    chosen.push(copy);
+    return copy;
   });
-  if (!found) return { ok: false, status: 404, reason: "not-found" };
-  if (original.status !== "pending") return { ok: false, status: 400, reason: "not-pending" };
-  if (decision === "deny") return { ok: true, rows: next, row: found };
+  if (!chosen.length) {
+    var known = (rows || []).some(function (row) { return row && ptoGroupId(row) === targetGroup; });
+    return { ok: false, status: known ? 400 : 404, reason: known ? "not-pending" : "not-found" };
+  }
+  chosen.sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+  var found = chosen[0];
+  if (decision === "deny") return { ok: true, rows: next, row: found, rowsDecided: chosen, groupId: targetGroup };
   var employee = { name: found.employeeName };
+  var last = chosen[chosen.length - 1];
+  var hours = 0;
+  chosen.forEach(function (row) { hours += Number(row.hours) || 0; });
+  var event = ptoEventSpec(employee, found.date, chosen.length === 1 ? found.hours : hours, ptoKind(found));
+  if (chosen.length > 1) {
+    event.allDay = true;
+    event.endDate = last.date;
+    event.description = chosen.length + " days, " + hours + " " + (ptoKind(found) === "holiday" ? "holiday hours" : "hours") + " scheduled off.";
+  }
   var lead = ptoLeadDays(today, String(found.date || ""));
   return {
     ok: true,
     rows: next,
     row: found,
-    event: ptoEventSpec(employee, found.date, found.hours, ptoKind(found)),
+    rowsDecided: chosen,
+    groupId: targetGroup,
+    event: event,
     notifyNow: lead < 14,
     notice: ptoNotice(employee, found.date, found.hours, ptoKind(found))
   };
+}
+
+function ptoGroupNotice(employee, rows, balance) {
+  var days = (rows || []).slice().sort(function (a, b) { return String(a.date).localeCompare(String(b.date)); });
+  if (days.length <= 1) return ptoRequestNotice(employee, days[0], balance);
+  var name = (employee && employee.name) || days[0].employeeName || "Employee";
+  var hours = 0;
+  days.forEach(function (row) { hours += Number(row.hours) || 0; });
+  var kind = ptoKind(days[0]) === "holiday" ? "holiday" : "vacation";
+  var start = normalizePtoDate(days[0].date);
+  var end = normalizePtoDate(days[days.length - 1].date);
+  var label = start.slice(0, 7) === end.slice(0, 7)
+    ? ptoShortDay(start) + "–" + Number(end.slice(8))
+    : ptoShortDay(start) + "–" + ptoShortDay(end);
+  return {
+    to: "robinsonelectricalllc@gmail.com",
+    subject: "PTO request: " + name + " " + label + " (" + days.length + " days, " + hours + " hrs)",
+    body: [
+      "Name: " + name,
+      "Dates: " + start + " to " + end,
+      "Days: " + days.length,
+      "Hours: " + hours,
+      "Type: " + kind,
+      balance && balance.configured
+        ? (kind === "holiday" ? "Remaining holiday balance: " + balance.holidayRemainingHours + " hours." : "Remaining vacation balance: " + balance.remainingHours + " hours.")
+        : "Remaining balance: not set up.",
+      "Open the crew app PTO tab to approve or deny."
+    ].join("\n")
+  };
+}
+
+function ptoShortDay(iso) {
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!match) return iso || "";
+  return months[Number(match[2]) - 1] + " " + Number(match[3]);
+}
+
+/** Assign one new groupId to an employee's pending rows in a date range. */
+function assignPtoGroup(rows, employeeKey, startDate, endDate, directory) {
+  rows = collapsePtoRows(rows);
+  var start = normalizePtoDate(startDate);
+  var end = normalizePtoDate(endDate);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) return { ok: false, reason: "date-required" };
+  var key = String(employeeKey || "").trim().toLowerCase();
+  var employeeId = String(employeeKey || "").trim();
+  (directory || []).forEach(function (person) {
+    if (!person) return;
+    if (String(person.employeeId || "").toLowerCase() === key || String(person.name || "").toLowerCase() === key) employeeId = person.employeeId;
+  });
+  var rawId = (typeof Utilities !== "undefined" && Utilities.getUuid) ? Utilities.getUuid() : String(Date.now()) + Math.random();
+  var groupId = "grp_" + String(rawId).replace(/-/g, "").slice(0, 16);
+  var matched = 0;
+  var next = rows.map(function (row) {
+    if (!row || row.employeeId !== employeeId || row.status !== "pending") return row;
+    var date = normalizePtoDate(row.date);
+    if (date < start || date > end) return row;
+    matched += 1;
+    var copy = {};
+    Object.keys(row).forEach(function (name) { copy[name] = row[name]; });
+    copy.groupId = groupId;
+    copy.date = date;
+    return copy;
+  });
+  if (!matched) return { ok: false, reason: "not-found" };
+  return { ok: true, rows: next, groupId: groupId, matched: matched, employeeId: employeeId };
 }
 
 function markPtoNotified(rows, requestIds, at) {
@@ -2266,8 +2517,15 @@ function sundayPtoLines(directory, rows, asOf) {
 function handlePtoRoute(req, deps, employee, path) {
   var today = deps.today ? deps.today() : dutyDateInChicago(new Date());
   var policy = employeePtoPolicy(employee);
-  var rows = deps.listPto ? deps.listPto() : [];
+  var rows = collapsePtoRows(deps.listPto ? deps.listPto() : []);
   if (!policy.configured && path === "/api/pto/schedule") return { status: 400, error: "pto-not-set" };
+  if (req.method === "POST" && path === "/api/pto/group") {
+    if (!canApprovePto(employee)) return { status: 403, error: "owner-only" };
+    var grouped = assignPtoGroup(rows, req.body && (req.body.employeeId || req.body.name), req.body && req.body.startDate, req.body && req.body.endDate, deps.employees ? deps.employees() : []);
+    if (!grouped.ok) return { status: 400, error: grouped.reason };
+    deps.savePto(grouped.rows);
+    return { status: 200, ok: true, groupId: grouped.groupId, matched: grouped.matched, employeeId: grouped.employeeId };
+  }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/pto") {
     var mine = rowsForEmployee(rows, employee.employeeId).map(publicPtoRow);
     var listed = { status: 200, ok: true, policy: policy, requests: mine, balance: ptoBalance(rows, employee.employeeId, policy, today), canApprove: canApprovePto(employee) };
@@ -2280,7 +2538,7 @@ function handlePtoRoute(req, deps, employee, path) {
   if (req.method === "POST" && (path === "/api/pto/approve" || path === "/api/pto/deny")) {
     if (!canApprovePto(employee)) return { status: 403, error: "owner-only" };
     var decision = path === "/api/pto/approve" ? "approve" : "deny";
-    var decided = buildPtoDecision(rows, req.body && req.body.requestId, decision, today);
+    var decided = buildPtoDecision(rows, req.body && req.body.requestId, decision, today, req.body && req.body.groupId);
     if (!decided.ok) return { status: decided.status || 400, error: decided.reason };
     var calendarReason = "";
     if (decision === "approve") {
@@ -2294,6 +2552,13 @@ function handlePtoRoute(req, deps, employee, path) {
         }
         if (!bookedId && !calendarReason) calendarReason = "calendar-not-shared";
       }
+      var decidedIds = {};
+      (decided.rowsDecided || [decided.row]).forEach(function (row) { decidedIds[row.requestId] = true; });
+      decided.rows = decided.rows.map(function (row) {
+        if (!row || !decidedIds[row.requestId]) return row;
+        row.calendarEventId = bookedId;
+        return row;
+      });
       decided.row.calendarEventId = bookedId;
       if (decided.notifyNow && deps.notifyOwner) {
         try {
@@ -2302,7 +2567,7 @@ function handlePtoRoute(req, deps, employee, path) {
         } catch (err) { decided.row.notifiedAt = ""; }
       }
     }
-    var decidedRows = decided.rows.map(function (row) { return row.requestId === decided.row.requestId ? decided.row : row; });
+    var decidedRows = decided.rows;
     deps.savePto(decidedRows);
     var waiting = decidedRows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
     var approved = { status: 202, acknowledged: true, request: publicPtoRow(decided.row), pending: waiting, calendarSaved: !!(decided.row.calendarEventId) };
@@ -2312,26 +2577,35 @@ function handlePtoRoute(req, deps, employee, path) {
   if (req.method === "POST" && path === "/api/pto/schedule") {
     var built = buildPtoSchedule(rows, employee, req.body, today);
     if (!built.ok) return { status: 400, error: built.reason };
-    var already = (rows || []).some(function (row) { return row && row.requestId === built.row.requestId; });
-    var saved = built.rows.map(function (row) { return row.requestId === built.row.requestId ? built.row : row; });
+    var saved = collapsePtoRows(built.rows);
     deps.savePto(saved);
     var balance = ptoBalance(saved, employee.employeeId, policy, today);
-    if (!already && built.row.status === "pending" && deps.notifyOwner) {
-      try { deps.notifyOwner(ptoRequestNotice(employee, built.row, balance)); }
-      catch (err) { /* a mail failure must not fail the request */ }
+    if (built.created && built.row && built.row.status === "pending" && deps.notifyOwner) {
+      try {
+        var mailed = built.rowsSaved && built.rowsSaved.length > 1
+          ? ptoGroupNotice(employee, built.rowsSaved, balance)
+          : ptoRequestNotice(employee, built.row, balance);
+        deps.notifyOwner(mailed);
+      } catch (err) { /* a mail failure must not fail the request */ }
     }
-    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: balance, calendarSaved: false };
+    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), groupId: built.groupId || "", policy: policy, balance: balance, calendarSaved: false };
   }
   if (req.method === "POST" && path === "/api/pto/cancel") {
-    var cancelled = buildPtoCancel(rows, employee, req.body && req.body.requestId, today);
+    var cancelled = buildPtoCancel(rows, employee, req.body && req.body.requestId, today, req.body && req.body.groupId);
     if (!cancelled.ok) return { status: cancelled.status || 400, error: cancelled.reason };
     var cancelReason = "";
     if (cancelled.deleteEventId && deps.deletePtoEvent) {
       try { deps.deletePtoEvent(cancelled.deleteEventId); }
       catch (err) { cancelReason = calendarReasonFrom(err); }
     }
-    cancelled.row.calendarEventId = "";
-    var after = cancelled.rows.map(function (row) { return row.requestId === cancelled.row.requestId ? cancelled.row : row; });
+    if (cancelled.deleteEventId) {
+      cancelled.rows = cancelled.rows.map(function (row) {
+        if (!row || row.calendarEventId !== cancelled.deleteEventId) return row;
+        row.calendarEventId = "";
+        return row;
+      });
+    }
+    var after = cancelled.rows;
     deps.savePto(after);
     var cancelResult = { status: 202, acknowledged: true, request: publicPtoRow(cancelled.row), policy: policy, balance: ptoBalance(after, employee.employeeId, policy, today), calendarSaved: !cancelReason };
     if (cancelReason) cancelResult.calendarReason = cancelReason;

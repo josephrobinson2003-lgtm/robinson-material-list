@@ -11,7 +11,7 @@ import { photoServiceStatus } from "./photo-backend.js";
 import { armTracking, geofenceCapabilities, getNativeGeofence, requestNativeLocation, suggestJobFromFix } from "./native-bridge.js";
 import { addressPinsFromServer, combinePins } from "./geofence-policy.js";
 import { resolveTheme, themeBanner, themeDecor, themeGreeting, themeRing, PREVIEW_IDS, previewLabel } from "./holiday-theme.js";
-import { calendarFailureText, cancelPtoRequest, forgetEmployeeSession, formatPtoDay, mergePtoRequests, normalizePolicy, ptoScreenPlan, schedulePtoRequest, summarizePto } from "./pto.js";
+import { calendarFailureText, cancelPtoRequest, forgetEmployeeSession, formatPtoDay, groupPtoBlocks, mergePtoRequests, normalizePolicy, normalizePtoDate, ptoScreenPlan, schedulePtoRange, schedulePtoRequest, summarizePto } from "./pto.js";
 import { markPrivacyNoticeRead, privacyNoticeSeen, privacyParagraphs } from "./privacy-notice.js";
 import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
@@ -669,7 +669,7 @@ async function rejectToken(path) {
 function paintPtoBadge() {
   const button = document.querySelector('.apptab[data-tab="pto"]');
   if (!button) return;
-  const count = canApprovePto ? (ptoPending || []).length : 0;
+  const count = canApprovePto ? groupPtoBlocks(ptoPending || []).length : 0;
   button.textContent = count ? "PTO (" + count + ")" : "PTO";
   button.setAttribute("aria-label", count ? "PTO, " + count + " waiting" : "PTO");
 }
@@ -717,7 +717,14 @@ function ptoScreen() {
       <option value="vacation">Vacation</option>
       <option value="holiday">Paid holiday</option>
     </select>
-    <label class="f" for="pto_hours">Hours</label>
+    <label class="f" for="pto_start">Start date</label>
+    <input class="t" type="date" id="pto_start">
+    <label class="f" for="pto_end">End date</label>
+    <input class="t" type="date" id="pto_end">
+    <label class="check"><input type="checkbox" id="pto_skip_weekend" checked> Skip Sat/Sun</label>
+    <div class="actions"><button type="button" class="btn" id="pto_send_range">Request these days</button></div>
+    <p class="hint">One request covers every day in the range. Pending days count against the hours left.</p>
+    <label class="f" for="pto_hours">Hours each day</label>
     <select class="t" id="pto_hours">
       <option value="8">Full day (8 hours)</option>
       <option value="6">6 hours</option>
@@ -769,9 +776,17 @@ function ptoDecisionWord(row) {
 }
 
 function ptoApproveHtml() {
-  const rows = (ptoPending || []).slice().sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const body = rows.length ? rows.map((row) => {
-    return '<article class="visit"><b>' + esc(row.employeeName || "Employee") + "</b> " + esc(formatPtoDay(row.date) || row.date) + "<p>" + esc(row.hours) + " " + (row.kind === "holiday" ? "holiday" : "vacation") + ' hours · Pending</p><div class="actions"><button type="button" class="btn" data-pto-approve="' + esc(row.requestId) + '">Approve</button><button type="button" class="btn secondary" data-pto-deny="' + esc(row.requestId) + '">Deny</button></div></article>';
+  const blocks = groupPtoBlocks(ptoPending || []);
+  const body = blocks.length ? blocks.map((block) => {
+    const first = block.rows[0];
+    const last = block.rows[block.rows.length - 1];
+    const hours = block.rows.reduce((sum, row) => sum + (Number(row.hours) || 0), 0);
+    const kind = first.kind === "holiday" ? "holiday" : "vacation";
+    const when = block.rows.length === 1
+      ? (formatPtoDay(first.date) || first.date)
+      : ((formatPtoDay(first.date) || first.date) + " – " + (formatPtoDay(last.date) || last.date));
+    const days = block.rows.length === 1 ? "1 day" : block.rows.length + " days";
+    return '<article class="visit"><b>' + esc(first.employeeName || "Employee") + " · " + esc(when) + " · " + esc(days) + " · " + esc(hours) + " " + kind + ' hours</b><div class="actions"><button type="button" class="btn" data-pto-approve="' + esc(block.groupId) + '">Approve</button><button type="button" class="btn secondary" data-pto-deny="' + esc(block.groupId) + '">Deny</button></div></article>';
   }).join("") : "<p>No requests are waiting.</p>";
   return '<section class="card"><h2>Approve time off</h2><p class="hint">Approving books the day on Joe\'s calendar and takes the hours from that person\'s balance. A paid holiday comes out of holiday hours. Denying leaves the balance as it is.</p>' + body + "</section>";
 }
@@ -789,14 +804,20 @@ function ptoRosterHtml() {
 }
 
 function ptoList(today) {
-  const rows = (state.ptoRequests || []).filter((row) => row.status !== "cancelled").slice().sort((a, b) => a.date < b.date ? -1 : 1);
-  if (!rows.length) return "<p>No PTO is scheduled on this phone yet.</p>";
-  return rows.map((row) => {
-    const when = row.status === "pending" || row.status === "denied" ? ptoDecisionWord(row) : (row.date < today ? "Taken" : "Approved");
-    const cancel = row.status !== "denied" && row.date >= today ? '<button type="button" class="textlink" data-pto-cancel="' + esc(row.requestId) + '">Cancel</button>' : "";
-    const sync = row.status === "pending" && row.syncStatus === "uploaded" ? "Waiting for approval" : (row.status === "denied" ? "Not taken from the balance" : ptoStatusWord(row));
-    const pool = row.kind === "holiday" ? "holiday" : "vacation";
-    return '<article class="visit"><b>' + esc(row.date) + '</b> <span class="pill">' + when + '</span><p>' + esc(row.hours) + " " + pool + " hours · " + esc(sync) + "</p>" + cancel + "</article>";
+  const blocks = groupPtoBlocks((state.ptoRequests || []).map((row) => Object.assign({}, row, { date: normalizePtoDate(row.date) || row.date })));
+  if (!blocks.length) return "<p>No PTO is scheduled on this phone yet.</p>";
+  return blocks.map((block) => {
+    const first = block.rows[0];
+    const last = block.rows[block.rows.length - 1];
+    const hours = block.rows.reduce((sum, row) => sum + (Number(row.hours) || 0), 0);
+    const status = first.status;
+    const when = status === "pending" || status === "denied" ? ptoDecisionWord(first) : (last.date < today ? "Taken" : "Approved");
+    const future = block.rows.some((row) => row.status !== "denied" && row.date >= today);
+    const cancel = future ? '<button type="button" class="textlink" data-pto-cancel="' + esc(block.groupId) + '">Cancel</button>' : "";
+    const sync = status === "pending" && first.syncStatus === "uploaded" ? "Waiting for approval" : (status === "denied" ? "Not taken from the balance" : ptoStatusWord(first));
+    const pool = first.kind === "holiday" ? "holiday" : "vacation";
+    const label = block.rows.length === 1 ? first.date : (first.date + " – " + last.date + " · " + block.rows.length + " days");
+    return '<article class="visit"><b>' + esc(label) + '</b> <span class="pill">' + when + '</span><p>' + esc(hours) + " " + pool + " hours · " + esc(sync) + "</p>" + cancel + "</article>";
   }).join("");
 }
 
@@ -810,11 +831,23 @@ async function syncPto() {
     return;
   }
   let notSet = false;
+  const sentGroups = {};
   for (const row of state.ptoRequests) {
     if (row.syncStatus === "uploaded" || row.status === "denied") continue;
+    const groupId = row.groupId || row.requestId;
+    if (row.status !== "cancelled" && sentGroups[groupId]) continue;
+    const groupRows = state.ptoRequests.filter((item) => (item.groupId || item.requestId) === groupId && item.syncStatus !== "uploaded" && item.status !== "denied");
     const path = row.status === "cancelled" ? "/api/pto/cancel" : "/api/pto/schedule";
+    const payload = row.status === "cancelled"
+      ? { requestId: row.requestId, groupId: groupId }
+      : (groupRows.length > 1
+        ? { groupId: groupId, kind: row.kind === "holiday" ? "holiday" : "vacation", days: groupRows.filter((item) => item.status !== "cancelled").map((item) => ({ requestId: item.requestId, date: item.date, hours: item.hours })) }
+        : { requestId: row.requestId, groupId: groupId, date: row.date, hours: row.hours, kind: row.kind === "holiday" ? "holiday" : "vacation" });
+    if (row.status !== "cancelled" && groupRows.length > 1) sentGroups[groupId] = true;
+    if (row.status === "cancelled" && sentGroups["cancel:" + groupId]) continue;
+    if (row.status === "cancelled") sentGroups["cancel:" + groupId] = true;
     try {
-      const remote = await callBackend(path, { requestId: row.requestId, date: row.date, hours: row.hours, kind: row.kind === "holiday" ? "holiday" : "vacation" });
+      const remote = await callBackend(path, payload);
       if (remote.signedOut) return { signedOut: true };
       if (remote.data && remote.data.error === "pto-not-set") {
         state.ptoPolicy = { configured: false };
@@ -823,10 +856,17 @@ async function syncPto() {
         break;
       }
       if (remote.acknowledged) {
-        row.syncStatus = "uploaded";
-        if (remote.data && remote.data.request) Object.assign(row, remote.data.request, { syncStatus: "uploaded" });
+        const mark = row.status === "cancelled" || groupRows.length > 1 ? groupRows : [row];
+        mark.forEach((item) => { item.syncStatus = "uploaded"; });
+        if (remote.data && remote.data.request && mark.length === 1) Object.assign(row, remote.data.request, { syncStatus: "uploaded" });
         if (remote.data && remote.data.policy) state.ptoPolicy = remote.data.policy;
-      } else row.syncStatus = "failed";
+      } else {
+        const mark = row.status === "cancelled" || groupRows.length > 1 ? groupRows : [row];
+        mark.forEach((item) => { item.syncStatus = "failed"; });
+      }
+      if (remote.data && remote.data.error === "not-enough-balance") {
+        ptoMessage = "That request is more than the hours left.";
+      }
     } catch {
       row.syncStatus = "saved-on-phone";
     }
@@ -857,6 +897,58 @@ function shiftPtoMonth(delta) {
   restoreTab();
 }
 
+function ptoHoursLeft(kind) {
+  const today = dutyDateOf(new Date());
+  const summary = summarizePto(state.ptoRequests, normalizePolicySafe(), today);
+  const pending = (state.ptoRequests || []).reduce((sum, row) => {
+    if (!row || row.status !== "pending") return sum;
+    const rowKind = row.kind === "holiday" ? "holiday" : "vacation";
+    if (rowKind !== kind) return sum;
+    return sum + (Number(row.hours) || 0);
+  }, 0);
+  const left = kind === "holiday" ? summary.holidayRemainingHours : summary.remainingHours;
+  if (left == null) return null;
+  return Math.round((left - pending) * 100) / 100;
+}
+
+async function onPtoRange() {
+  const start = $("pto_start") && $("pto_start").value;
+  const end = ($("pto_end") && $("pto_end").value) || start;
+  const hours = Number(($("pto_hours") && $("pto_hours").value) || 8);
+  const kind = $("pto_kind") && $("pto_kind").value === "holiday" ? "holiday" : "vacation";
+  const skip = !$("pto_skip_weekend") || $("pto_skip_weekend").checked;
+  const result = schedulePtoRange(state.ptoRequests, { start, end, hours, kind, skipWeekends: skip }, dutyDateOf(new Date()));
+  if (!result.ok) {
+    ptoMessage = result.reason === "past-date" ? "Pick today or a later day." : (result.reason === "already-scheduled" ? "One of those days is already scheduled." : "Pick a start date and an end date.");
+    draw();
+    restoreTab();
+    return;
+  }
+  const need = result.requestsMade.reduce((sum, row) => sum + row.hours, 0);
+  const left = ptoHoursLeft(kind);
+  if (left != null && need > left) {
+    ptoMessage = "That request is more than the hours left.";
+    draw();
+    restoreTab();
+    return;
+  }
+  state.ptoRequests = result.requests;
+  ptoMessage = "Saved on this phone.";
+  await persist();
+  const synced = await syncPto();
+  if (synced && (synced.signedOut || synced.notSet)) {
+    draw();
+    restoreTab();
+    return;
+  }
+  const saved = (state.ptoRequests || []).find((row) => row.groupId === result.groupId);
+  ptoMessage = saved && saved.syncStatus === "uploaded"
+    ? "Requested. It stays pending until Joe approves it."
+    : (ptoMessage === "That request is more than the hours left." ? ptoMessage : "Saved on this phone. It will sync when the server is connected.");
+  draw();
+  restoreTab();
+}
+
 async function onPtoDate(date, hours) {
   const today = dutyDateOf(new Date());
   const existing = (state.ptoRequests || []).find((row) => row.date === date && row.status !== "cancelled" && row.status !== "denied");
@@ -868,6 +960,13 @@ async function onPtoDate(date, hours) {
     return;
   }
   const kind = $("pto_kind") && $("pto_kind").value === "holiday" ? "holiday" : "vacation";
+  const left = ptoHoursLeft(kind);
+  if (left != null && Number(hours) > left) {
+    ptoMessage = "That request is more than the hours left.";
+    draw();
+    restoreTab();
+    return;
+  }
   const result = schedulePtoRequest(state.ptoRequests, { date, hours: Number(hours), kind }, today);
   if (!result.ok) {
     ptoMessage = result.reason === "past-date" ? "Pick today or a later day." : "That day is already scheduled.";
@@ -892,8 +991,8 @@ async function onPtoDate(date, hours) {
   restoreTab();
 }
 
-async function onPtoDecision(requestId, decision) {
-  const remote = await callBackend(decision === "approve" ? "/api/pto/approve" : "/api/pto/deny", { requestId });
+async function onPtoDecision(groupId, decision) {
+  const remote = await callBackend(decision === "approve" ? "/api/pto/approve" : "/api/pto/deny", { groupId: groupId, requestId: groupId });
   if (remote.signedOut) return;
   const error = remote.data && remote.data.error;
   if (error === "owner-only") ptoMessage = "Only Joe can approve time off.";
@@ -907,10 +1006,10 @@ async function onPtoDecision(requestId, decision) {
   restoreTab();
 }
 
-async function onPtoCancel(requestId) {
-  const before = (state.ptoRequests || []).find((row) => row.requestId === requestId);
+async function onPtoCancel(groupId) {
+  const before = (state.ptoRequests || []).find((row) => (row.groupId || row.requestId) === groupId);
   const wasPending = !before || before.status === "pending";
-  const result = cancelPtoRequest(state.ptoRequests, requestId, dutyDateOf(new Date()));
+  const result = cancelPtoRequest(state.ptoRequests, before && before.requestId, dutyDateOf(new Date()), groupId);
   if (!result.ok) {
     ptoMessage = "A past day stays on the record.";
     draw();
@@ -926,7 +1025,7 @@ async function onPtoCancel(requestId) {
     restoreTab();
     return;
   }
-  const saved = (state.ptoRequests || []).find((row) => row.requestId === requestId);
+  const saved = (state.ptoRequests || []).find((row) => (row.groupId || row.requestId) === groupId && row.status === "cancelled");
   ptoMessage = saved && saved.syncStatus === "uploaded"
     ? (wasPending ? "Request withdrawn." : "Cancelled and removed from Joe's calendar.")
     : "Cancelled on this phone. It will sync when the server is connected.";
@@ -1169,6 +1268,7 @@ function drawUnsafe() {
   if ($("pto_prev")) $("pto_prev").addEventListener("click", () => { shiftPtoMonth(-1); });
   if ($("pto_next")) $("pto_next").addEventListener("click", () => { shiftPtoMonth(1); });
   root.querySelectorAll("[data-pto-date]").forEach((button) => button.addEventListener("click", () => onPtoDate(button.getAttribute("data-pto-date"), ptoHours ? ptoHours.value : "8")));
+  if ($("pto_send_range")) $("pto_send_range").addEventListener("click", () => onPtoRange());
   root.querySelectorAll("[data-pto-cancel]").forEach((button) => button.addEventListener("click", () => onPtoCancel(button.getAttribute("data-pto-cancel"))));
   root.querySelectorAll("[data-pto-approve]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-approve"), "approve")));
   root.querySelectorAll("[data-pto-deny]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-deny"), "deny")));

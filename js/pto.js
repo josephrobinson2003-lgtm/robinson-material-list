@@ -130,6 +130,88 @@ export function validHours(hours) {
   return Math.round(value * 2) === value * 2;
 }
 
+export function normalizePtoDate(value) {
+  if (value == null || value === "") return "";
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(value);
+  }
+  const text = String(value).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(parsed);
+  }
+  return "";
+}
+
+export function ptoGroupKey(row) {
+  return String((row && row.groupId) || (row && row.requestId) || "");
+}
+
+function addPtoDay(iso, days) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!match) return "";
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]) + days));
+  return dt.toISOString().slice(0, 10);
+}
+
+function ptoWeekday(iso) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+  if (!match) return -1;
+  return new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))).getUTCDay();
+}
+
+/** Dates in the range. Skip Saturday and Sunday when skipWeekends is true. */
+export function ptoRangeDays(start, end, skipWeekends) {
+  const from = normalizePtoDate(start);
+  const to = normalizePtoDate(end);
+  if (!from || !to || to < from) return [];
+  const days = [];
+  let cursor = from;
+  while (cursor && cursor <= to && days.length < 60) {
+    const weekday = ptoWeekday(cursor);
+    if (!skipWeekends || (weekday !== 0 && weekday !== 6)) days.push(cursor);
+    cursor = addPtoDay(cursor, 1);
+  }
+  return days;
+}
+
+export function schedulePtoRange(requests, input, today) {
+  const hours = Number(input && input.hours);
+  const kind = input && input.kind === "holiday" ? "holiday" : "vacation";
+  const skip = !input || input.skipWeekends !== false;
+  const dates = ptoRangeDays(input && input.start, input && input.end, skip);
+  if (!dates.length) return { ok: false, reason: "date-required", requests };
+  if (dates[0] < today) return { ok: false, reason: "past-date", requests };
+  if (!validHours(hours)) return { ok: false, reason: "hours", requests };
+  const groupId = (input && input.groupId) || createId("grp");
+  let rows = (requests || []).slice();
+  const made = [];
+  for (const date of dates) {
+    const result = schedulePtoRequest(rows, { date, hours, kind, groupId }, today);
+    if (!result.ok) return { ok: false, reason: result.reason, requests };
+    rows = result.requests;
+    made.push(result.request);
+  }
+  return { ok: true, requests: rows, requestsMade: made, groupId };
+}
+
+export function groupPtoBlocks(requests) {
+  const groups = [];
+  const index = {};
+  (requests || []).forEach((row) => {
+    if (!row || row.status === "cancelled") return;
+    const key = ptoGroupKey(row);
+    if (index[key] == null) {
+      index[key] = groups.length;
+      groups.push({ groupId: key, rows: [] });
+    }
+    groups[index[key]].rows.push(row);
+  });
+  groups.forEach((group) => group.rows.sort((a, b) => String(a.date).localeCompare(String(b.date))));
+  return groups;
+}
+
 export function schedulePtoRequest(requests, input, today) {
   const date = String((input && input.date) || "");
   const hours = Number(input && input.hours);
@@ -137,7 +219,7 @@ export function schedulePtoRequest(requests, input, today) {
   if (date < today) return { ok: false, reason: "past-date", requests };
   if (!validHours(hours)) return { ok: false, reason: "hours", requests };
   const rows = (requests || []).slice();
-  const clash = rows.some((row) => row && row.status !== "cancelled" && row.status !== "denied" && row.date === date);
+  const clash = rows.some((row) => row && row.status !== "cancelled" && row.status !== "denied" && normalizePtoDate(row.date) === date);
   if (clash) return { ok: false, reason: "already-scheduled", requests: rows };
   const request = {
     requestId: (input && input.requestId) || createId("pto"),
@@ -148,21 +230,30 @@ export function schedulePtoRequest(requests, input, today) {
     syncStatus: "saved-on-phone",
     calendarEventId: "",
     createdAt: (input && input.createdAt) || new Date().toISOString(),
-    cancelledAt: ""
+    cancelledAt: "",
+    groupId: (input && input.groupId) || ""
   };
+  if (!request.groupId) request.groupId = request.requestId;
   rows.push(request);
   return { ok: true, requests: rows, request };
 }
 
-export function cancelPtoRequest(requests, requestId, today) {
+export function cancelPtoRequest(requests, requestId, today, groupId) {
   const rows = (requests || []).map((row) => Object.assign({}, row));
-  const found = rows.find((row) => row.requestId === requestId);
-  if (!found || found.status === "cancelled") return { ok: false, reason: "not-found", requests };
-  if (found.date < today) return { ok: false, reason: "past-date", requests };
-  found.status = "cancelled";
-  found.cancelledAt = new Date().toISOString();
-  found.syncStatus = "saved-on-phone";
-  return { ok: true, requests: rows, request: found };
+  const seed = rows.find((row) => row.requestId === requestId) || rows.find((row) => groupId && ptoGroupKey(row) === groupId);
+  if (!seed) return { ok: false, reason: "not-found", requests };
+  const key = groupId || ptoGroupKey(seed);
+  let cancelled = null;
+  rows.forEach((row) => {
+    if (ptoGroupKey(row) !== key || row.status === "cancelled" || row.status === "denied") return;
+    if (normalizePtoDate(row.date) < today) return;
+    row.status = "cancelled";
+    row.cancelledAt = new Date().toISOString();
+    row.syncStatus = "saved-on-phone";
+    cancelled = row;
+  });
+  if (!cancelled) return { ok: false, reason: "past-date", requests };
+  return { ok: true, requests: rows, request: cancelled, groupId: key };
 }
 
 /** Owner screens stay available when the viewer has no PTO allowance of their own. */

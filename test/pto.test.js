@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { calendarFailureText, cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, ptoScreenPlan, schedulePtoRequest, summarizePto } from "../js/pto.js";
+import { calendarFailureText, cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, groupPtoBlocks, normalizePtoDate, ptoRangeDays, ptoScreenPlan, schedulePtoRange, schedulePtoRequest, summarizePto } from "../js/pto.js";
 
 const jarredPolicy = { configured: true, allowanceHours: 120, holidayHours: 56, renewalDate: "2025-10-27" };
 
@@ -124,4 +124,26 @@ test("an owner with no PTO allowance still gets the approve and crew cards", () 
   assert.match(ui, /paintPtoBadge/);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /data-tab="pto"/);
+});
+
+test("a date range skips weekends and stays one block the crew can cancel", () => {
+  assert.deepEqual(ptoRangeDays("2027-01-11", "2027-01-15", true), ["2027-01-11", "2027-01-12", "2027-01-13", "2027-01-14", "2027-01-15"]);
+  assert.deepEqual(ptoRangeDays("2027-01-15", "2027-01-18", true), ["2027-01-15", "2027-01-18"]);
+  assert.equal(normalizePtoDate("Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)"), "2027-01-14");
+  const made = schedulePtoRange([], { start: "2027-01-11", end: "2027-01-15", hours: 8, kind: "vacation", skipWeekends: true }, "2027-01-01");
+  assert.equal(made.ok, true);
+  assert.equal(made.requestsMade.length, 5);
+  assert.equal(new Set(made.requestsMade.map((row) => row.groupId)).size, 1);
+  assert.equal(new Set(made.requestsMade.map((row) => row.requestId)).size, 5);
+  const blocks = groupPtoBlocks(made.requests);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].rows.length, 5);
+  const cancelled = cancelPtoRequest(made.requests, made.requestsMade[0].requestId, "2027-01-13", made.groupId);
+  assert.equal(cancelled.ok, true);
+  assert.equal(cancelled.requests.filter((row) => row.status === "cancelled").map((row) => row.date).join(","), "2027-01-13,2027-01-14,2027-01-15");
+  assert.equal(cancelled.requests.filter((row) => row.status === "pending").map((row) => row.date).join(","), "2027-01-11,2027-01-12");
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /id="pto_start"/);
+  assert.match(ui, /Skip Sat\/Sun/);
+  assert.match(ui, /groupId: groupId/);
 });
