@@ -388,11 +388,29 @@ function jsonOut(result) {
   return ContentService.createTextOutput(JSON.stringify(copy)).setMimeType(ContentService.MimeType.JSON);
 }
 
+// Saves rewrite a whole tab, so two saves at once can scramble or drop rows. These requests take turns.
+var WRITE_PATHS_ = {
+  "/api/jobs/upsert": true, "/api/jobs/archive": true, "/api/jobs/restore": true, "/api/jobs/file": true, "/api/jobs/unfile": true,
+  "/api/tracker/add": true, "/api/tracker/status": true,
+  "/api/pto/schedule": true, "/api/pto/cancel": true, "/api/pto/approve": true, "/api/pto/deny": true, "/api/pto/group": true
+};
+
 function safeHandle_(e, method) {
-  try { return handleRequest(parseRequest_(e, method), liveDeps()); }
+  var lock = null;
+  try {
+    var req = parseRequest_(e, method);
+    if (method === "POST" && WRITE_PATHS_[req.path]) {
+      lock = LockService.getScriptLock();
+      if (!lock.tryLock(45000)) { lock = null; return { status: 503, error: "busy-try-again" }; }
+    }
+    return handleRequest(req, liveDeps());
+  }
   catch (err) {
     console.error("request failed: " + ((err && err.message) || err));
     return { status: 502, error: "server-error", detail: String((err && err.message) || err).slice(0, 80) };
+  }
+  finally {
+    if (lock) { try { SpreadsheetApp.flush(); } catch (flushErr) { /* nothing pending */ } try { lock.releaseLock(); } catch (relErr) { /* expires by itself */ } }
   }
 }
 

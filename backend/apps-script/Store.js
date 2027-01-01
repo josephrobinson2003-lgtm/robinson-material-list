@@ -150,9 +150,13 @@ function savePto_(rows) {
 
 function saveRows_(name, headers, rows) {
   var sheet = openTab_(name, headers);
+  // One write for the whole tab instead of one appendRow per row: fast, and never half-written.
+  var values = [headers.slice()];
+  (rows || []).forEach(function (row) {
+    values.push(headers.map(function (key) { return row[key] == null ? "" : row[key]; }));
+  });
   sheet.clearContents();
-  sheet.appendRow(headers);
-  (rows || []).forEach(function (row) { appendRow_(name, headers, row); });
+  sheet.getRange(1, 1, values.length, headers.length).setValues(values);
 }
 
 function saveJobs_(rows) {

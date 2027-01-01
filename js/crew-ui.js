@@ -651,6 +651,23 @@ async function callBackend(path, body) {
   return Object.assign({ signedOut: true }, remote);
 }
 
+/** Job filing calls: a dropped connection or timeout becomes an error answer the screen can show, never a silent stop. */
+async function callJobsBackend(path, body) {
+  try { return await callBackend(path, body); }
+  catch (err) {
+    reportError("jobs", err);
+    return { ok: false, status: 0, data: { error: "network", detail: errorText(err) } };
+  }
+}
+
+function jobsFailText(remote) {
+  const data = (remote && remote.data) || {};
+  if (data.error === "network") return "No answer from the server (" + String(data.detail || "network") + "). Check signal and try again.";
+  if (data.error === "owner-only") return "Only the owner can file jobs.";
+  if (data.error === "busy-try-again") return "The server was busy saving another change. Try again.";
+  return data.error ? "Server said: " + data.error + "." : "The server did not confirm it.";
+}
+
 async function rejectToken(path) {
   try { jobCache().dropUser(); } catch { /* nothing saved */ }
   try { localStorage.setItem("re_last_signout", JSON.stringify({ at: new Date().toISOString(), path: String(path || "") })); } catch { /* diagnostics only */ }
@@ -2252,7 +2269,7 @@ async function acceptProposal(jobId) {
 async function archiveJob(jobId) {
   if (!jobId) return;
   if (!window.confirm("File this job away? It leaves the active list and stays under Filed.")) return;
-  const remote = await callBackend("/api/jobs/archive", { jobId });
+  const remote = await callJobsBackend("/api/jobs/archive", { jobId });
   if (remote.signedOut) return;
   jobMessage = remote.data && remote.data.ok ? "Filed." : "That job was not filed.";
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
@@ -2263,11 +2280,12 @@ async function archiveJob(jobId) {
 
 async function restoreJob(jobId) {
   if (!jobId) return;
-  const remote = await callBackend("/api/jobs/restore", { jobId });
+  const remote = await callJobsBackend("/api/jobs/restore", { jobId });
   if (remote.signedOut) return;
   jobMessage = remote.data && remote.data.ok
     ? (remote.data.folderMoved === false ? "Restored. The OneDrive folder was not in Completed to move back." : "Restored.")
-    : "That job was not restored.";
+    : "That job was not restored. " + jobsFailText(remote);
+  scopeMessage = jobMessage;
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   draw();
   show("scope");
@@ -2276,7 +2294,7 @@ async function restoreJob(jobId) {
 async function archiveOpenJob() {
   const jobId = ($("job_edit_id") && $("job_edit_id").value) || "";
   if (!jobId) { jobMessage = "Tap the job you want to archive first."; draw(); show("scope"); return; }
-  const remote = await callBackend("/api/jobs/archive", { jobId });
+  const remote = await callJobsBackend("/api/jobs/archive", { jobId });
   const error = remote.data && remote.data.error;
   if (remote.signedOut) return;
   if (error === "owner-only") jobMessage = "Only Joe can change the job list.";
@@ -2461,9 +2479,12 @@ function fileAwayPrompt(jobId) {
 
 async function fileJob(jobId, filing) {
   if (filing && !window.confirm(fileAwayPrompt(jobId))) return;
-  const remote = await callBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId });
+  scopeMessage = filing ? "Filing this job away. Moving its folder..." : "Restoring this job...";
+  draw(); show("scope");
+  const remote = await callJobsBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId });
+  if (remote.signedOut) return;
   if (!remote.ok || (remote.data && remote.data.error)) {
-    scopeMessage = "Could not " + (filing ? "file" : "unfile") + " this job.";
+    scopeMessage = "Could not " + (filing ? "file" : "restore") + " this job. " + jobsFailText(remote);
     draw(); show("scope");
     return;
   }
