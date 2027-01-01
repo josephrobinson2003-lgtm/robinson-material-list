@@ -477,6 +477,136 @@ test("a new pending PTO request emails the owner once, and a mail failure still 
   assert.equal(blocked.error, "pto-not-set");
 });
 
+test("a multi-day PTO request is one group, one email, and one approve or deny", () => {
+  const directory = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
+  const owner = logic.addEmployeeRecord(directory.directory, "Joe", "joe-token-123456789");
+  owner.directory.find((row) => row.name === "Joe").role = "owner";
+  const data = { rows: [], mail: [], events: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2027-01-04",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent: (spec) => { data.events.push(spec); return "evt-range"; },
+    deletePtoEvent: () => {},
+    notifyOwner: (notice) => { data.mail.push(notice); }
+  };
+  const days = ["2027-01-11", "2027-01-12", "2027-01-13", "2027-01-14", "2027-01-15"].map((date, index) => ({
+    requestId: "pto_d" + index, date, hours: 8
+  }));
+  const scheduled = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { groupId: "grp_jan", kind: "vacation", days }
+  }, deps);
+  assert.equal(scheduled.acknowledged, true);
+  assert.equal(data.rows.length, 5);
+  assert.equal(data.rows.every((row) => row.groupId === "grp_jan"), true);
+  assert.equal(data.mail.length, 1);
+  assert.equal(data.mail[0].subject, "PTO request: Jarred Jan 11–15 (5 days, 40 hrs)");
+  const again = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { groupId: "grp_jan", kind: "vacation", days }
+  }, deps);
+  assert.equal(again.acknowledged, true);
+  assert.equal(data.rows.length, 5);
+  assert.equal(data.mail.length, 1);
+  const listed = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(listed.requests.length, 5);
+  assert.equal(listed.requests[0].groupId, "grp_jan");
+  const tooMuch = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_big", date: "2027-02-01", hours: 8 }
+  }, deps);
+  assert.equal(tooMuch.acknowledged, true);
+  const over = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: {
+      groupId: "grp_over",
+      kind: "vacation",
+      days: Array.from({ length: 11 }, (_, index) => ({ requestId: "pto_o" + index, date: "2027-03-" + String(index + 1).padStart(2, "0"), hours: 8 }))
+    }
+  }, deps);
+  assert.equal(over.status, 400);
+  assert.equal(over.error, "not-enough-balance");
+  const approved = logic.handleRequest({
+    method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { groupId: "grp_jan" }
+  }, deps);
+  assert.equal(approved.acknowledged, true);
+  assert.equal(data.rows.filter((row) => row.groupId === "grp_jan" && row.status === "scheduled").length, 5);
+  assert.equal(data.events.length, 1);
+  assert.equal(data.events[0].date, "2027-01-11");
+  assert.equal(data.events[0].endDate, "2027-01-15");
+  assert.equal(data.events[0].allDay, true);
+  assert.equal(data.rows.filter((row) => row.groupId === "grp_jan").every((row) => row.calendarEventId === "evt-range"), true);
+  const deniedSetup = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { groupId: "grp_deny", kind: "vacation", days: [{ requestId: "pto_n1", date: "2027-04-05", hours: 4 }, { requestId: "pto_n2", date: "2027-04-06", hours: 4 }] }
+  }, deps);
+  assert.equal(deniedSetup.acknowledged, true);
+  const denied = logic.handleRequest({
+    method: "POST", path: "/api/pto/deny", token: "joe-token-123456789", body: { groupId: "grp_deny" }
+  }, deps);
+  assert.equal(denied.acknowledged, true);
+  assert.equal(data.rows.filter((row) => row.groupId === "grp_deny" && row.status === "denied").length, 2);
+  const cancelled = logic.handleRequest({
+    method: "POST", path: "/api/pto/cancel", token: "jarred-token-123456", body: { groupId: "grp_jan" }
+  }, deps);
+  assert.equal(cancelled.acknowledged, true);
+  assert.equal(data.rows.filter((row) => row.groupId === "grp_jan" && row.status === "cancelled").length, 5);
+});
+
+test("PTO dates from the sheet become YYYY-MM-DD and duplicate request ids collapse", () => {
+  assert.equal(logic.normalizePtoDate("Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)"), "2027-01-14");
+  assert.equal(logic.normalizePtoDate("2027-01-11"), "2027-01-11");
+  const collapsed = logic.collapsePtoRows([
+    { requestId: "pto_same", date: "Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)", hours: 8, status: "pending" },
+    { requestId: "pto_same", date: "2027-01-14", hours: 4, status: "pending", groupId: "grp_keep" },
+    { requestId: "pto_old", date: "2027-01-12", hours: 8, status: "scheduled" }
+  ]);
+  assert.equal(collapsed.length, 2);
+  assert.equal(collapsed[0].hours, 4);
+  assert.equal(collapsed[0].date, "2027-01-14");
+  assert.equal(collapsed[0].groupId, "grp_keep");
+  assert.equal(collapsed[1].groupId, "");
+  assert.equal(logic.ptoGroupId(collapsed[1]), "pto_old");
+  const directory = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
+  const data = { rows: [
+    { requestId: "a", employeeId: directory.employee.employeeId, employeeName: "Jarred", date: "2027-01-11", hours: 8, status: "pending", kind: "vacation" },
+    { requestId: "b", employeeId: directory.employee.employeeId, employeeName: "Jarred", date: "Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)", hours: 8, status: "pending", kind: "vacation" },
+    { requestId: "c", employeeId: directory.employee.employeeId, employeeName: "Jarred", date: "2027-01-15", hours: 8, status: "pending", kind: "vacation" }
+  ] };
+  const grouped = logic.assignPtoGroup(data.rows, "Jarred", "2027-01-11", "2027-01-15", directory.directory);
+  assert.equal(grouped.ok, true);
+  assert.equal(grouped.matched, 3);
+  assert.equal(grouped.rows.every((row) => row.groupId === grouped.groupId), true);
+  assert.equal(grouped.rows.find((row) => row.requestId === "b").date, "2027-01-14");
+  const owner = logic.addEmployeeRecord(directory.directory, "Joe", "joe-token-123456789");
+  owner.directory.find((row) => row.name === "Joe").role = "owner";
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2027-01-04",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; }
+  };
+  const crew = logic.handleRequest({
+    method: "POST", path: "/api/pto/group", token: "jarred-token-123456",
+    body: { employeeId: "Jarred", startDate: "2027-01-11", endDate: "2027-01-15" }
+  }, deps);
+  assert.equal(crew.status, 403);
+  const saved = logic.handleRequest({
+    method: "POST", path: "/api/pto/group", token: "joe-token-123456789",
+    body: { name: "Jarred", startDate: "2027-01-11", endDate: "2027-01-15" }
+  }, deps);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.matched, 3);
+  const clash = logic.handleRequest({
+    method: "POST", path: "/api/pto/schedule", token: "jarred-token-123456",
+    body: { requestId: "pto_clash", date: "Thu Jan 14 2027 00:00:00 GMT-0600 (Central Standard Time)", hours: 8 }
+  }, deps);
+  assert.equal(clash.status, 400);
+  assert.equal(clash.error, "already-scheduled");
+});
+
 test("denying PTO does not book the day, and rows already scheduled stay approved", () => {
   const added = logic.addEmployeeRecord([], "Ada", "ada-token-12345678", { startDate: "2026-01-15", allowanceHours: 120, holidayHours: 56 });
   const owner = logic.assignEmployeeRole(added.directory, "Ada", "owner");

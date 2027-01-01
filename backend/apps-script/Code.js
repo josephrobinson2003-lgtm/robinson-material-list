@@ -13,6 +13,7 @@
  *   seedBeavertonTracker  loads the Beaverton left-to-do items after the Tracker tab exists. Run only after Joe approves the rollout.
  *   showPtoPolicy         lists each person's PTO, no tokens
  *   setEmployeeRole       setEmployeeRole("Joe", "owner") or "admin" or "crew"
+ *   groupPtoRequests      groupPtoRequests("Jarred", "2027-01-11", "2027-01-15") puts those pending days in one group
  *   installJobCalendarTrigger   hourly sync onto JOB_CALENDAR_ID (not turned on here)
  *   migrateJobPhotosDryRun      lists Job Photos moves. Does not move files.
  *   migrateJobPhotosApply       pass true only after reading the dry run. Not called by the web app.
@@ -300,7 +301,11 @@ function createPtoEvent_(spec) {
   var day = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
   var calendar = opened.calendar;
   var event;
-  if (spec.allDay) event = calendar.createAllDayEvent(spec.title, day);
+  if (spec.allDay && spec.endDate && spec.endDate !== spec.date) {
+    var endParts = String(spec.endDate).split("-");
+    var endDay = new Date(Number(endParts[0]), Number(endParts[1]) - 1, Number(endParts[2]) + 1);
+    event = calendar.createAllDayEvent(spec.title, day, endDay);
+  } else if (spec.allDay) event = calendar.createAllDayEvent(spec.title, day);
   else {
     var start = new Date(day.getTime());
     start.setHours(8, 0, 0, 0);
@@ -470,6 +475,15 @@ function createEmployee_(name, policy) {
     result.holidayHours = Number(policy.holidayHours);
   }
   return result;
+}
+
+/** Group one employee's pending PTO rows in a date range under one groupId.
+ * Example: groupPtoRequests("Jarred", "2027-01-11", "2027-01-15") */
+function groupPtoRequests(employeeId, startDate, endDate) {
+  var grouped = assignPtoGroup(readPto_(), employeeId, startDate, endDate, readEmployees_());
+  if (!grouped.ok) return reportAdmin("groupPtoRequests", grouped);
+  savePto_(grouped.rows);
+  return reportAdmin("groupPtoRequests", grouped);
 }
 
 function setEmployeePtoPolicy(who, startDate, allowanceHours, holidayHours) {
