@@ -1,7 +1,7 @@
 /** Compare this build with the latest version the server publishes. */
 
-export const APP_VERSION_CODE = 40;
-export const APP_VERSION_NAME = "1.10.23";
+export const APP_VERSION_CODE = 41;
+export const APP_VERSION_NAME = "1.10.24";
 
 export function updateOffer(localCode, remote) {
   const update = remote && remote.update;
