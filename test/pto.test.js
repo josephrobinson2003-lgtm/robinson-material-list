@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { calendarFailureText, cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, schedulePtoRequest, summarizePto } from "../js/pto.js";
+import { readFileSync } from "node:fs";
+import { calendarFailureText, cancelPtoRequest, defaultPtoPolicy, forgetEmployeeSession, ptoScreenPlan, schedulePtoRequest, summarizePto } from "../js/pto.js";
 
 const jarredPolicy = { configured: true, allowanceHours: 120, holidayHours: 56, renewalDate: "2025-10-27" };
 
@@ -100,4 +101,27 @@ test("scheduling and cancelling stays on the phone until it syncs", () => {
   assert.deepEqual(cleared.entries, []);
   assert.deepEqual(cleared.ptoRequests, []);
   assert.equal(cleared.ptoPolicy.configured, false);
+});
+
+test("an owner with no PTO allowance still gets the approve and crew cards", () => {
+  const owner = ptoScreenPlan(false, true);
+  assert.equal(owner.showWarning, false);
+  assert.equal(owner.showOwnerCards, true);
+  assert.equal(owner.showOwnBalance, false);
+  assert.equal(owner.showNoAllowance, true);
+  const crew = ptoScreenPlan(false, false);
+  assert.equal(crew.showWarning, true);
+  assert.equal(crew.showOwnerCards, false);
+  const configuredOwner = ptoScreenPlan(true, true);
+  assert.equal(configuredOwner.showOwnBalance, true);
+  assert.equal(configuredOwner.showOwnerCards, true);
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  const screen = ui.slice(ui.indexOf("function ptoScreen()"), ui.indexOf("function normalizePolicySafe"));
+  assert.match(screen, /ptoScreenPlan/);
+  assert.match(screen, /You don't have a PTO allowance/);
+  assert.equal(screen.indexOf("ownerCards + `<section class=\"card\"><h2>PTO for this year") >= 0, true);
+  assert.match(ui, /Still read \/api\/pto/);
+  assert.match(ui, /paintPtoBadge/);
+  const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
+  assert.match(html, /data-tab="pto"/);
 });

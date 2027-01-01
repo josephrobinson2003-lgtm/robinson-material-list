@@ -325,7 +325,8 @@ function deletePtoEvent_(eventId) {
 
 function notifyPtoOwner_(notice) {
   if (!notice || !notice.to) return;
-  MailApp.sendEmail({ to: notice.to, subject: notice.subject, body: notice.body });
+  try { MailApp.sendEmail({ to: notice.to, subject: notice.subject, body: notice.body }); }
+  catch (err) { /* a mail failure must not fail the PTO request */ }
 }
 
 function themeOverride_() {
