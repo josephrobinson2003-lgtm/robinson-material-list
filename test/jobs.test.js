@@ -120,6 +120,15 @@ test("contractor name variants group together and Homeowners stays last", () => 
   assert.equal(groups[1].filed.length, 1);
 });
 
+test("both File away buttons use the file route and the job page has no Archive button", () => {
+  const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
+  assert.match(ui, /data-file-job=/);
+  assert.match(ui, /File this job away\? Its folder moves to/);
+  assert.match(ui, /\/api\/jobs\/file/);
+  assert.equal(ui.includes('data-archive-job="'), false);
+  assert.match(ui, /folderMoved === false/);
+});
+
 test("a failed or unreadable server answer is named, not shown as an empty job", () => {
   assert.equal(serverFailure({ ok: true, status: 200, data: { status: 200, lists: [] } }), "");
   assert.equal(serverFailure({ ok: false, status: 502, data: { error: "server-error", status: 502 } }), "server-error");

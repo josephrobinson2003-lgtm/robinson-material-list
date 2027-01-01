@@ -2934,11 +2934,26 @@ function handleJobsRoute(req, deps, employee, path) {
       return { status: 200, ok: true };
     }
     if (path === "/api/jobs/restore") {
-      var restored = restoreJobRecord(jobs, req.body && req.body.jobId, now);
+      var restoreId = String((req.body && req.body.jobId) || "");
+      var restoreRow = null;
+      for (var r = 0; r < jobs.length; r++) if (jobs[r] && jobs[r].jobId === restoreId) restoreRow = jobs[r];
+      var restored = restoreJobRecord(jobs, restoreId, now);
       if (!restored.ok) return { status: 400, error: restored.reason };
+      var restoreMoved = false;
+      var restoreReason = "";
+      if (restoreRow && deps.moveJobFolder) {
+        var restorePlan = jobCabinetPaths(restoreRow, contractorFolderNames(deps));
+        if (restorePlan.ok) {
+          try {
+            var restoreMove = deps.moveJobFolder(restorePlan.filed, restorePlan.active) || {};
+            restoreMoved = restoreMove.ok !== false && restoreMove.reason !== "folder-missing";
+            if (restoreMove.reason === "folder-missing") restoreReason = "folder-missing";
+          } catch (err) { restoreReason = "folder-move-failed"; }
+        } else restoreReason = restorePlan.reason || "unmatched-contractor";
+      }
       deps.saveJobs(restored.jobs);
       bumpJobsEpoch(deps);
-      return { status: 200, ok: true };
+      return { status: 200, ok: true, folderMoved: restoreMoved, folderReason: restoreReason };
     }
     if (path === "/api/jobs/file" || path === "/api/jobs/unfile") {
       var filing = path === "/api/jobs/file";
@@ -2957,7 +2972,7 @@ function handleJobsRoute(req, deps, employee, path) {
           var move = deps.moveJobFolder(from, to) || {};
           moved = move.ok !== false && move.reason !== "folder-missing";
           if (move.reason === "folder-missing") moveReason = "folder-missing";
-        } catch (err) { return { status: 502, error: "folder-move-failed" }; }
+        } catch (err) { moveReason = "folder-move-failed"; }
       }
       var nextStatus = filing ? "filed" : "active";
       var nextJobs = jobs.map(function (row) {

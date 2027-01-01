@@ -1226,6 +1226,21 @@ test("proposals match the street on real file names, T&M is filed, and only an o
   assert.equal(back.ok, true);
   assert.equal(moves[1].to, "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville");
   assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "active");
+  deps.moveJobFolder = () => ({ ok: false, reason: "folder-missing" });
+  const missing = logic.handleRequest({ method: "POST", path: "/api/jobs/file", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(missing.ok, true);
+  assert.equal(missing.folderMoved, false);
+  assert.equal(missing.folderReason, "folder-missing");
+  assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "filed");
+  logic.handleRequest({ method: "POST", path: "/api/jobs/unfile", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  const restoreMoves = [];
+  deps.moveJobFolder = (from, to) => { restoreMoves.push({ from, to }); return { ok: true }; };
+  logic.handleRequest({ method: "POST", path: "/api/jobs/archive", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  const restoredFolder = logic.handleRequest({ method: "POST", path: "/api/jobs/restore", token: "ada-token-12345678", body: { jobId: "job_brook" } }, deps);
+  assert.equal(restoredFolder.ok, true);
+  assert.equal(restoreMoves[0].from, "Desktop/Robinson Electrical/Jobs/BluSky/Completed/125 Brookfield Blvd, Wentzville");
+  assert.equal(restoreMoves[0].to, "Desktop/Robinson Electrical/Jobs/BluSky/125 Brookfield Blvd, Wentzville");
+  assert.equal(deps.data.jobs.find((job) => job.jobId === "job_brook").status, "active");
   assert.equal(logic.jobPhotoPath({ client: "BluSky Restoration", jobAddress: "714 Albers Ln, Bethalto, IL 62010", stageLabel: "Pre", fileName: "a.jpg" }).path.endsWith("/Photos/Pre/a.jpg"), true);
 });
 

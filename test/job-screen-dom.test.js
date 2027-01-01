@@ -352,6 +352,7 @@ maybe("File away drops the saved screen before reading the job again", async () 
   assert.equal(seen[0], true, "the first read happens with the old copy saved");
   const button = w.document.querySelector('[data-file-job="job_rush"]');
   assert.ok(button, "Joe (owner) sees File away");
+  w.confirm = () => true;
   button.click();
   await settle();
   assert.ok(calls.includes("/api/jobs/file"));

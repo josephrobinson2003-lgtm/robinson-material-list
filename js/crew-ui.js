@@ -1899,8 +1899,7 @@ function jobRowHtml(job, filed) {
   const pick = '<button type="button" class="listpick' + current + '" data-scope-job="' + esc(job.jobId) + '">' + tag + "<b>" + esc(job.jobLabel) + "</b><span class=\"hint\">" + esc(jobStatusWord(job)) + "</span></button>";
   let action = "";
   if (canEditJobs && filed) action = '<button type="button" class="btn secondary" data-restore-job="' + esc(job.jobId) + '">Restore</button>';
-  else if (canEditJobs && job.status !== "proposal") action = '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">File away</button>';
-  else if (canEditJobs && job.status === "proposal") action = '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">File away</button>';
+  else if (canEditJobs) action = '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>';
   return '<div class="job-row">' + pick + action + "</div>";
 }
 
@@ -2079,9 +2078,9 @@ function jobDetailHtml() {
       ? '<div class="actions"><button type="button" class="btn" data-restore-job="' + esc(job.jobId) + '">Restore</button></div>'
       : ((job.status === "proposal" ? '<div class="actions"><button type="button" class="btn" data-accept-proposal="' + esc(job.jobId) + '">Accept</button>' : '<div class="actions">')
         + (job.status === "filed"
-          ? '<button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Unfile</button>'
-          : (job.status === "active" ? '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>' : ""))
-        + '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">Archive</button></div>'))
+          ? '<button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Restore</button>'
+          : (job.status === "active" || job.status === "proposal" ? '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>' : ""))
+        + "</div>"))
     : "";
   const visits = (scheduleView.matched || []).filter((row) => row.jobId === openJobId);
   const visitHtml = scheduleView.reason
@@ -2255,7 +2254,7 @@ async function archiveJob(jobId) {
   if (!window.confirm("File this job away? It leaves the active list and stays under Filed.")) return;
   const remote = await callBackend("/api/jobs/archive", { jobId });
   if (remote.signedOut) return;
-  jobMessage = remote.data && remote.data.ok ? "Filed. It stays under Filed, and its lists, photos, and time stay attached." : "That job was not filed.";
+  jobMessage = remote.data && remote.data.ok ? "Filed." : "That job was not filed.";
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   if (openJobId === jobId) openJobId = "";
   draw();
@@ -2266,7 +2265,9 @@ async function restoreJob(jobId) {
   if (!jobId) return;
   const remote = await callBackend("/api/jobs/restore", { jobId });
   if (remote.signedOut) return;
-  jobMessage = remote.data && remote.data.ok ? "Restored." : "That job was not restored.";
+  jobMessage = remote.data && remote.data.ok
+    ? (remote.data.folderMoved === false ? "Restored. The OneDrive folder was not in Completed to move back." : "Restored.")
+    : "That job was not restored.";
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   draw();
   show("scope");
@@ -2451,7 +2452,15 @@ function scrollToJobDetail() {
 }
 
 /** Tapping a job answers at once: the job's card opens in view with a loading line, then fills in. */
+function fileAwayPrompt(jobId) {
+  const job = (jobs.jobs || []).find((item) => item.jobId === jobId);
+  const mapped = contractorFolderForClient(job && job.client);
+  const folder = mapped.ok ? mapped.folder : String((job && job.client) || "Homeowners");
+  return "File this job away? Its folder moves to " + folder + "/Completed.";
+}
+
 async function fileJob(jobId, filing) {
+  if (filing && !window.confirm(fileAwayPrompt(jobId))) return;
   const remote = await callBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId });
   if (!remote.ok || (remote.data && remote.data.error)) {
     scopeMessage = "Could not " + (filing ? "file" : "unfile") + " this job.";
