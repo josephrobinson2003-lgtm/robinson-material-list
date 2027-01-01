@@ -1,5 +1,5 @@
 import { unconfiguredBackend } from "./backend.js";
-import { APP_VERSION_CODE, openUpdateUrl, updateOffer } from "./app-update.js";
+import { APP_VERSION_CODE, APP_VERSION_NAME, openUpdateUrl, updateOffer } from "./app-update.js";
 import { TRACKER_CATEGORIES, clientChoices, itemsForJob, trackerJobs } from "./job-tracker.js";
 import { clearDeviceToken, materialPayload, postBackend, readDeviceConfig, saveDeviceConfig } from "./device-config.js";
 import { readableLines, toCsv, buildEmployeeExport } from "./export-contract.js";
@@ -54,6 +54,9 @@ let jobPhotoBusy = false;
 let timeMessage = "";
 let scopeView = null;
 let scopeMessage = "";
+/** Jobs with a File away or Restore call in flight, and the last error per job, shown right on the row. */
+const filingJobs = new Set();
+const fileErrors = {};
 let jobMessage = "";
 let canEditJobs = false;
 let serverJobIds = null;
@@ -129,6 +132,53 @@ function errorText(err) {
   const where = err && err.stack ? String(err.stack).split("\n").slice(1, 2).join("").trim().replace(/^at\s+/, "").replace(/https?:\/\/[^/]+\//, "") : "";
   return (text + (where ? " (" + where + ")" : "")).slice(0, 240);
 }
+let appToastTimer = null;
+function ensureAppChrome() {
+  if (typeof document === "undefined" || !document.body) return;
+  if (!document.getElementById("re_chrome_style")) {
+    const style = document.createElement("style");
+    style.id = "re_chrome_style";
+    style.textContent = [
+      "#app_version_tag{position:fixed;right:6px;bottom:4px;font-size:11px;color:#8a8a8a;opacity:.85;z-index:9998;pointer-events:none;font-family:inherit}",
+      "#app_toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);max-width:92vw;padding:10px 14px;border-radius:10px;font-size:15px;z-index:9999;box-shadow:0 4px 14px rgba(0,0,0,.25);background:#222;color:#fff;display:flex;gap:8px;align-items:center}",
+      "#app_toast.ok{background:#1f6f3a}#app_toast.error{background:#a32020}#app_toast[hidden]{display:none}",
+      ".re-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:re-spin .8s linear infinite;vertical-align:-2px}",
+      "@keyframes re-spin{to{transform:rotate(360deg)}}",
+      ".job-row.re-leaving{transition:opacity .28s ease,transform .28s ease;opacity:0;transform:translateX(24px)}",
+      ".re-row-error{color:#c62828;font-size:13px;margin:4px 0 8px;flex-basis:100%}"
+    ].join("\n");
+    document.head.appendChild(style);
+  }
+  if (!document.getElementById("app_version_tag")) {
+    const tag = document.createElement("div");
+    tag.id = "app_version_tag";
+    tag.textContent = "v" + APP_VERSION_NAME;
+    document.body.appendChild(tag);
+  }
+}
+
+function showAppToast(text, kind) {
+  ensureAppChrome();
+  let box = document.getElementById("app_toast");
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "app_toast";
+    box.setAttribute("role", "status");
+    box.setAttribute("aria-live", "polite");
+    document.body.appendChild(box);
+  }
+  box.className = kind || "";
+  box.innerHTML = (kind === "busy" ? '<span class="re-spin" aria-hidden="true"></span>' : "") + "<span>" + esc(text) + "</span>";
+  box.hidden = false;
+  if (appToastTimer) clearTimeout(appToastTimer);
+  appToastTimer = kind === "busy" ? null : setTimeout(hideAppToast, kind === "error" ? 8000 : 4000);
+}
+
+function hideAppToast() {
+  const box = typeof document !== "undefined" && document.getElementById("app_toast");
+  if (box) box.hidden = true;
+}
+
 function reportError(where, err) {
   lastAppError = where + ": " + errorText(err);
   try { localStorage.setItem("re_last_error", JSON.stringify({ at: new Date().toISOString(), where, text: errorText(err) })); } catch { /* storage full */ }
@@ -1910,14 +1960,23 @@ function jobStatusWord(job) {
   return "Active";
 }
 
+function fileAwayButtonHtml(jobId, label) {
+  if (filingJobs.has(jobId)) return '<button type="button" class="btn secondary" disabled aria-busy="true"><span class="re-spin" aria-hidden="true"></span> Filing…</button>';
+  return '<button type="button" class="btn secondary" data-file-job="' + esc(jobId) + '">' + esc(label || "File away") + "</button>";
+}
+
+function jobRowErrorHtml(jobId) {
+  return fileErrors[jobId] ? '<p class="re-row-error" role="alert">' + esc(fileErrors[jobId]) + "</p>" : "";
+}
+
 function jobRowHtml(job, filed) {
   const current = job.jobId === jobReturn.jobId ? " current" : "";
   const tag = job.status === "proposal" ? '<span class="tag">Proposal</span> ' : "";
   const pick = '<button type="button" class="listpick' + current + '" data-scope-job="' + esc(job.jobId) + '">' + tag + "<b>" + esc(job.jobLabel) + "</b><span class=\"hint\">" + esc(jobStatusWord(job)) + "</span></button>";
   let action = "";
   if (canEditJobs && filed) action = '<button type="button" class="btn secondary" data-restore-job="' + esc(job.jobId) + '">Restore</button>';
-  else if (canEditJobs) action = '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>';
-  return '<div class="job-row">' + pick + action + "</div>";
+  else if (canEditJobs) action = fileAwayButtonHtml(job.jobId);
+  return '<div class="job-row" data-job-row="' + esc(job.jobId) + '">' + pick + action + jobRowErrorHtml(job.jobId) + "</div>";
 }
 
 function otherAddressPhotosHtml() {
@@ -2096,8 +2155,8 @@ function jobDetailHtml() {
       : ((job.status === "proposal" ? '<div class="actions"><button type="button" class="btn" data-accept-proposal="' + esc(job.jobId) + '">Accept</button>' : '<div class="actions">')
         + (job.status === "filed"
           ? '<button type="button" class="btn secondary" data-unfile-job="' + esc(job.jobId) + '">Restore</button>'
-          : (job.status === "active" || job.status === "proposal" ? '<button type="button" class="btn secondary" data-file-job="' + esc(job.jobId) + '">File away</button>' : ""))
-        + "</div>"))
+          : (job.status === "active" || job.status === "proposal" ? fileAwayButtonHtml(job.jobId) : ""))
+        + "</div>" + jobRowErrorHtml(job.jobId)))
     : "";
   const visits = (scheduleView.matched || []).filter((row) => row.jobId === openJobId);
   const visitHtml = scheduleView.reason
@@ -2286,6 +2345,7 @@ async function restoreJob(jobId) {
     ? (remote.data.folderMoved === false ? "Restored. The OneDrive folder was not in Completed to move back." : "Restored.")
     : "That job was not restored. " + jobsFailText(remote);
   scopeMessage = jobMessage;
+  showAppToast(jobMessage, remote.data && remote.data.ok ? "ok" : "error");
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   draw();
   show("scope");
@@ -2478,26 +2538,48 @@ function fileAwayPrompt(jobId) {
 }
 
 async function fileJob(jobId, filing) {
+  if (!jobId || filingJobs.has(jobId)) return;
   if (filing && !window.confirm(fileAwayPrompt(jobId))) return;
-  scopeMessage = filing ? "Filing this job away. Moving its folder..." : "Restoring this job...";
+  const fromDetail = openJobId === jobId;
+  filingJobs.add(jobId);
+  delete fileErrors[jobId];
+  showAppToast(filing ? "Filing this job away…" : "Restoring this job…", "busy");
   draw(); show("scope");
-  const remote = await callJobsBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId });
-  if (remote.signedOut) return;
+  let remote;
+  try { remote = await callJobsBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId }); }
+  finally { filingJobs.delete(jobId); }
+  if (remote.signedOut) { hideAppToast(); draw(); show("scope"); return; }
   if (!remote.ok || (remote.data && remote.data.error)) {
-    scopeMessage = "Could not " + (filing ? "file" : "restore") + " this job. " + jobsFailText(remote);
+    const failed = "Could not " + (filing ? "file" : "restore") + " this job. " + jobsFailText(remote);
+    fileErrors[jobId] = failed;
+    scopeMessage = failed;
+    showAppToast(failed, "error");
     draw(); show("scope");
     return;
   }
+  // Confirmed by the server: fade the row out, then drop it from the active list right away.
+  const leaving = document.querySelector('[data-job-row="' + jobId + '"]');
+  if (leaving && filing) {
+    leaving.classList.add("re-leaving");
+    await new Promise((done) => setTimeout(done, 280));
+  }
+  const local = ((jobs && jobs.jobs) || []).find((item) => item && item.jobId === jobId);
+  if (local) local.status = filing ? "filed" : "active";
   invalidateJob(jobId);
   try { jobCache().dropList(); } catch { /* nothing saved */ }
   listSignature = "";
-  scopeMessage = filing
+  const done = filing
     ? (remote.data && remote.data.folderMoved ? "Filed. The job folder moved to Completed." : "Filed on the job list. The OneDrive folder was not there to move.")
     : "This job is active again.";
-  await refreshSharedJobs();
-  await reloadJobDetail(jobId);
+  scopeMessage = done;
+  showAppToast(done, "ok");
+  if (filing && fromDetail) openJobId = "";
   draw(); show("scope");
-  scrollToJobDetail();
+  refreshSharedJobs().then(() => { if (currentTab === "scope") { draw(); show("scope"); } }).catch(() => { /* the local change already shows */ });
+  if (!filing) {
+    await reloadJobDetail(jobId);
+    draw(); show("scope");
+  }
 }
 
 function jobPhotoStatusHtml() {
@@ -3455,6 +3537,7 @@ function bindTabs() {
 }
 
 if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+  try { ensureAppChrome(); } catch { /* chrome is cosmetic */ }
   window.addEventListener("error", (event) => reportError("script", (event && event.error) || (event && event.message) || "error"));
   window.addEventListener("unhandledrejection", (event) => reportError("async", event && event.reason));
 }

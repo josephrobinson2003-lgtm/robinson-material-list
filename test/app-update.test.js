@@ -4,15 +4,15 @@ import { readFileSync } from "node:fs";
 import { APP_VERSION_CODE, APP_VERSION_NAME, openUpdateUrl, updateOffer } from "../js/app-update.js";
 
 test("an update is offered only when the server versionCode is newer and the URL is https", () => {
-  assert.equal(APP_VERSION_CODE, 41);
-  assert.equal(APP_VERSION_NAME, "1.10.24");
-  assert.equal(updateOffer(41, null), null);
-  assert.equal(updateOffer(41, { ok: true }), null);
-  assert.equal(updateOffer(41, { update: null }), null);
-  assert.equal(updateOffer(41, { update: { versionCode: 41, versionName: "1.10.24", url: "https://example.com/app.apk" } }), null);
-  assert.equal(updateOffer(41, { update: { versionCode: 42, url: "http://example.com/app.apk" } }), null);
-  const offer = updateOffer(41, { update: { versionCode: 42, versionName: "1.10.25", url: "https://example.com/app.apk" } });
-  assert.equal(offer.versionCode, 42);
+  assert.equal(APP_VERSION_CODE, 42);
+  assert.equal(APP_VERSION_NAME, "1.10.25");
+  assert.equal(updateOffer(42, null), null);
+  assert.equal(updateOffer(42, { ok: true }), null);
+  assert.equal(updateOffer(42, { update: null }), null);
+  assert.equal(updateOffer(42, { update: { versionCode: 42, versionName: "1.10.25", url: "https://example.com/app.apk" } }), null);
+  assert.equal(updateOffer(42, { update: { versionCode: 43, url: "http://example.com/app.apk" } }), null);
+  const offer = updateOffer(42, { update: { versionCode: 43, versionName: "1.10.26", url: "https://example.com/app.apk" } });
+  assert.equal(offer.versionCode, 43);
   assert.equal(offer.url, "https://example.com/app.apk");
 });
 
@@ -34,6 +34,6 @@ test("the materials page and service worker ship the update banner assets", () =
   assert.match(ui, /postBackend/);
   assert.equal(ui.includes('callBackend("/api/app-version"'), false);
   assert.match(sw, /\.\/js\/app-update\.js/);
-  assert.match(gradle, /versionCode 41/);
-  assert.match(gradle, /versionName "1\.10\.24"/);
+  assert.match(gradle, /versionCode 42/);
+  assert.match(gradle, /versionName "1\.10\.25"/);
 });

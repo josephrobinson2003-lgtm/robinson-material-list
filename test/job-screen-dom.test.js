@@ -336,14 +336,15 @@ maybe("if the refresh fails the saved copy stays on screen with a note", async (
   assert.equal(card.querySelectorAll("[data-updating]").length, 0);
 });
 
-maybe("File away drops the saved screen before reading the job again", async () => {
+maybe("File away from the job page drops the saved screen and returns to the list with the job gone", async () => {
   const seed = (storage) => { const c = cacheAt(storage, OLD); c.putList({ status: 200, jobs: [JOB], canEdit: true }); c.putDetail("job_rush", detailResponse()); };
   const seen = [];
+  let filedNow = false;
   let storageRef = null;
   const second = Object.assign(detailResponse(), { lists: { status: 200, lists: [] } });
   const { w, calls } = await boot(baseRoutes({
-    "/api/jobs": () => ({ status: 200, jobs: [JOB], canEdit: true }),
-    "/api/jobs/file": () => ({ status: 200, ok: true, folderMoved: true }),
+    "/api/jobs": () => ({ status: 200, jobs: [filedNow ? Object.assign({}, JOB, { status: "filed" }) : JOB], canEdit: true }),
+    "/api/jobs/file": () => { filedNow = true; return { status: 200, ok: true, folderMoved: true }; },
     "/api/jobs/detail": () => { seen.push(storageRef ? !!cacheAt(storageRef).getDetail("job_rush") : null); return seen.length === 1 ? detailResponse() : second; }
   }), seed);
   storageRef = w.localStorage;
@@ -356,9 +357,13 @@ maybe("File away drops the saved screen before reading the job again", async () 
   button.click();
   await settle();
   assert.ok(calls.includes("/api/jobs/file"));
-  assert.equal(seen.length, 2, "the job was read again after filing");
-  assert.equal(seen[1], false, "the old saved copy was gone before that read");
-  assert.match(w.document.getElementById("job_detail_card").textContent, /Box|No materials list/);
+  assert.equal(seen.length, 1, "the filed job is not read again");
+  assert.equal(cacheAt(w.localStorage).getDetail("job_rush"), null, "the old saved copy is gone");
+  const card = w.document.getElementById("job_detail_card");
+  assert.ok(!card || card.offsetParent === null || !card.textContent.trim() || !w.document.querySelector('[data-file-job="job_rush"]'), "back on the list");
+  assert.equal(w.document.querySelector('[data-file-job="job_rush"]'), null, "the filed job left the active list");
+  assert.ok(w.document.querySelector('[data-restore-job="job_rush"]'), "it now sits under Filed with Restore");
+  assert.match(w.document.getElementById("app_version_tag").textContent, /^v1\.10\.25$/);
 });
 
 maybe("opening a contractor loads its jobs in the background, 3 at a time, skipping fresh ones", async () => {
