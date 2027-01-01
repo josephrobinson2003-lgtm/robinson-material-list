@@ -906,6 +906,29 @@ function ptoNotice(employee, date, hours, kind) {
   };
 }
 
+function ptoRequestNotice(employee, row, balance) {
+  var name = (employee && employee.name) || (row && row.employeeName) || "Employee";
+  var kind = ptoKind(row) === "holiday" ? "holiday" : "vacation";
+  var remaining = "Remaining balance: not set up.";
+  if (balance && balance.configured) {
+    remaining = kind === "holiday"
+      ? "Remaining holiday balance: " + balance.holidayRemainingHours + " hours."
+      : "Remaining vacation balance: " + balance.remainingHours + " hours.";
+  }
+  return {
+    to: "robinsonelectricalllc@gmail.com",
+    subject: "PTO request: " + name + " " + row.date,
+    body: [
+      "Name: " + name,
+      "Date: " + row.date,
+      "Hours: " + row.hours,
+      "Type: " + kind,
+      remaining,
+      "Open the crew app PTO tab to approve or deny."
+    ].join("\n")
+  };
+}
+
 function ptoBalance(rows, employeeId, policy, asOf) {
   var rules = policy && policy.configured ? policy : { configured: false };
   var window = rules.configured ? ptoYearWindow(rules.renewalDate, asOf) : null;
@@ -2289,9 +2312,15 @@ function handlePtoRoute(req, deps, employee, path) {
   if (req.method === "POST" && path === "/api/pto/schedule") {
     var built = buildPtoSchedule(rows, employee, req.body, today);
     if (!built.ok) return { status: 400, error: built.reason };
+    var already = (rows || []).some(function (row) { return row && row.requestId === built.row.requestId; });
     var saved = built.rows.map(function (row) { return row.requestId === built.row.requestId ? built.row : row; });
     deps.savePto(saved);
-    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: ptoBalance(saved, employee.employeeId, policy, today), calendarSaved: false };
+    var balance = ptoBalance(saved, employee.employeeId, policy, today);
+    if (!already && built.row.status === "pending" && deps.notifyOwner) {
+      try { deps.notifyOwner(ptoRequestNotice(employee, built.row, balance)); }
+      catch (err) { /* a mail failure must not fail the request */ }
+    }
+    return { status: 202, acknowledged: true, request: publicPtoRow(built.row), policy: policy, balance: balance, calendarSaved: false };
   }
   if (req.method === "POST" && path === "/api/pto/cancel") {
     var cancelled = buildPtoCancel(rows, employee, req.body && req.body.requestId, today);

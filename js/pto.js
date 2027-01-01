@@ -165,6 +165,18 @@ export function cancelPtoRequest(requests, requestId, today) {
   return { ok: true, requests: rows, request: found };
 }
 
+/** Owner screens stay available when the viewer has no PTO allowance of their own. */
+export function ptoScreenPlan(configured, canApprove) {
+  const own = configured === true;
+  const owner = canApprove === true;
+  return {
+    showWarning: !own && !owner,
+    showOwnerCards: owner,
+    showOwnBalance: own,
+    showNoAllowance: !own && owner
+  };
+}
+
 export function mergePtoRequests(local, remote) {
   const pending = (local || []).filter((row) => row && row.syncStatus !== "uploaded");
   const remoteIds = new Set((remote || []).map((row) => row.requestId));

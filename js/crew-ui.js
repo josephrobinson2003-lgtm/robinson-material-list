@@ -11,7 +11,7 @@ import { photoServiceStatus } from "./photo-backend.js";
 import { armTracking, geofenceCapabilities, getNativeGeofence, requestNativeLocation, suggestJobFromFix } from "./native-bridge.js";
 import { addressPinsFromServer, combinePins } from "./geofence-policy.js";
 import { resolveTheme, themeBanner, themeDecor, themeGreeting, themeRing, PREVIEW_IDS, previewLabel } from "./holiday-theme.js";
-import { calendarFailureText, cancelPtoRequest, forgetEmployeeSession, formatPtoDay, mergePtoRequests, normalizePolicy, schedulePtoRequest, summarizePto } from "./pto.js";
+import { calendarFailureText, cancelPtoRequest, forgetEmployeeSession, formatPtoDay, mergePtoRequests, normalizePolicy, ptoScreenPlan, schedulePtoRequest, summarizePto } from "./pto.js";
 import { markPrivacyNoticeRead, privacyNoticeSeen, privacyParagraphs } from "./privacy-notice.js";
 import { createWebSecureStore } from "./secure-store.js";
 import { createBrowserBlobStore, createBrowserStore } from "./storage.js";
@@ -666,6 +666,14 @@ async function rejectToken(path) {
   restoreTab();
 }
 
+function paintPtoBadge() {
+  const button = document.querySelector('.apptab[data-tab="pto"]');
+  if (!button) return;
+  const count = canApprovePto ? (ptoPending || []).length : 0;
+  button.textContent = count ? "PTO (" + count + ")" : "PTO";
+  button.setAttribute("aria-label", count ? "PTO, " + count + " waiting" : "PTO");
+}
+
 function ptoScreen() {
   state.ptoRequests = state.ptoRequests || [];
   const today = dutyDateOf(new Date());
@@ -678,15 +686,20 @@ function ptoScreen() {
   if (!summary.configured && ptoInitialLoading) {
     return `<section class="card"><h2>PTO for this year</h2>${loadingHtml({ label: "Loading…" })}</section>`;
   }
-  if (!summary.configured) {
+  const plan = ptoScreenPlan(summary.configured, canApprovePto);
+  if (plan.showWarning) {
     return `<section class="card"><h2>PTO for this year</h2><p class="warn">PTO not set up yet, ask Joe</p></section>`;
+  }
+  const ownerCards = plan.showOwnerCards ? ptoApproveHtml() + ptoRosterHtml() : "";
+  if (plan.showNoAllowance) {
+    return ownerCards + `<section class="card"><h2>PTO for this year</h2><p class="hint">You don't have a PTO allowance</p><p class="hint">${esc(ptoMessage)}</p></section>`;
   }
   const used = summary.usedHours == null ? "—" : summary.usedHours + " hours";
   const remainingHours = summary.remainingHours == null ? "—" : summary.remainingHours + " hours";
   const remainingDays = summary.remainingDays == null ? "—" : summary.remainingDays + " days";
   const startLabel = "Start date: " + formatPtoDay(summary.renewalDate);
   const renewsLabel = "Renews: " + formatPtoDay(summary.yearEnd);
-  return `<section class="card"><h2>PTO for this year</h2>
+  return ownerCards + `<section class="card"><h2>PTO for this year</h2>
     <div class="pto-stats">
       <div><span>Remaining</span><b>${esc(remainingHours)}</b><span>${esc(remainingDays)}</span></div>
       <div><span>Used</span><b>${esc(used)}</b><span>from approved and taken days</span></div>
@@ -697,8 +710,6 @@ function ptoScreen() {
     <p class="hint">Paid holidays are separate: ${esc(summary.holidayUsedHours == null ? "—" : summary.holidayUsedHours + " used")} of ${esc(String(summary.holidayHours))} hours, ${esc(summary.holidayRemainingHours == null ? "—" : summary.holidayRemainingHours + " left")}. They are not part of this vacation balance. No pay rate is shown.</p>
     <p class="hint">${esc(ptoMessage)}</p>
   </section>
-  ${canApprovePto ? ptoApproveHtml() : ""}
-  ${canApprovePto ? ptoRosterHtml() : ""}
   <section class="card"><h2>Schedule a day</h2>
     <p class="hint">A request stays pending until Joe approves it. Pending and denied days stay in the balance.</p>
     <label class="f" for="pto_kind">This time is</label>
@@ -798,6 +809,7 @@ async function syncPto() {
     });
     return;
   }
+  let notSet = false;
   for (const row of state.ptoRequests) {
     if (row.syncStatus === "uploaded" || row.status === "denied") continue;
     const path = row.status === "cancelled" ? "/api/pto/cancel" : "/api/pto/schedule";
@@ -806,8 +818,9 @@ async function syncPto() {
       if (remote.signedOut) return { signedOut: true };
       if (remote.data && remote.data.error === "pto-not-set") {
         state.ptoPolicy = { configured: false };
-        ptoMessage = "PTO not set up yet, ask Joe";
-        return { notSet: true };
+        notSet = true;
+        // Still read /api/pto so an owner with no allowance can approve.
+        break;
       }
       if (remote.acknowledged) {
         row.syncStatus = "uploaded";
@@ -826,11 +839,14 @@ async function syncPto() {
         canApprovePto = listed.data.canApprove === true;
         ptoPending = Array.isArray(listed.data.pending) ? listed.data.pending : [];
         ptoRoster = Array.isArray(listed.data.roster) ? listed.data.roster : [];
+        paintPtoBadge();
         if (Array.isArray(listed.data.requests)) state.ptoRequests = mergePtoRequests(state.ptoRequests, listed.data.requests);
       }
   } catch { /* keep the phone copy */ }
+  if (notSet) ptoMessage = canApprovePto ? "" : "PTO not set up yet, ask Joe";
+  paintPtoBadge();
   await persist();
-  return { signedOut: false };
+  return { signedOut: false, notSet: notSet };
 }
 
 function shiftPtoMonth(delta) {
@@ -1207,6 +1223,7 @@ function drawUnsafe() {
     setTimeout(() => { if (punchFlash === flash) punchFlash = ""; }, 900);
   }
   guardStep("tab", () => restoreTab());
+  paintPtoBadge();
   Promise.resolve().then(() => ensureOpenStageThumbs()).catch((err) => reportError("photo previews", err));
 }
 
