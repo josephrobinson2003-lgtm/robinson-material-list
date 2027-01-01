@@ -85,7 +85,7 @@ test("the crew menu follows the usage proposal and keeps every old id", () => {
   const items = catalog.menus.flatMap((menu) => menu.items.map((item) => ({ ...item, category: menu.name })));
   const ids = new Set(items.map((item) => item.id));
   assert.equal(ids.size, items.length);
-  assert.equal(items.filter((item) => item.source !== "write-in").length, 437);
+  assert.equal(items.filter((item) => item.source !== "write-in").length, 438);
   const plastic = items.find((item) => item.id === "qty_single_gang_plastic_box");
   assert.equal(plastic.name, "1-Gang Plastic Box (nail-on)");
   assert.equal(plastic.aliases.includes("Single Gang Plastic Box"), true);
@@ -99,7 +99,7 @@ test("the crew menu follows the usage proposal and keeps every old id", () => {
   }
   const writeIns = items.filter((item) => item.source === "write-in");
   assert.equal(writeIns.length >= 8, true);
-  for (const name of ["6in Nora Wafer", "4in Nora Wafer", "Octagon Blank Cover", "Drop-Ceiling Bar Spanner Clips", "Shallow Strut", "2-1/2in Strut Straps"]) {
+  for (const name of ["Octagon Blank Cover", "Drop-Ceiling Bar Spanner Clips", "Shallow Strut", "2-1/2in Strut Straps"]) {
     const item = writeIns.find((row) => row.name === name);
     assert.equal(Boolean(item), true, name);
     assert.equal(item.pn, "");
@@ -179,6 +179,7 @@ test("retired menu items keep their old ids and point at the item that replaced 
   const expect = {
     qty_4in_wafer_can_light: "qty_writein_4in_nora_wafer",
     qty_writein_6in_nicor_wafer: "qty_writein_5in_nora_wafer",
+    qty_6in_wafer_can_light: "qty_writein_5in_nora_wafer",
     qty_pb_carlon_1_gang_old_work_box_14_cu_in_carlon_1g_ow_14cu: "qty_single_gang_cut_in_box",
     qty_pb_carlon_1_gang_old_work_box_20_cu_in_carlon_1g_ow_20cu: "qty_single_gang_cut_in_box",
     qty_pb_halo_5_ic_airtight_remodel_housing_halo_e5ricat: "qty_5in_halo_cut_in_remodel_can"
@@ -194,5 +195,8 @@ test("retired menu items keep their old ids and point at the item that replaced 
   assert.equal(items.find((item) => item.id === "qty_5in_halo_cut_in_remodel_can").pn, "11345");
   assert.equal(items.some((item) => /nicor|E5RICAT|carlon 1g ow/i.test(item.name + " " + item.model)), false);
   assert.equal(items.find((item) => item.id === "qty_writein_5in_nora_wafer").name, "6in Nora Wafer");
+  assert.equal(items.find((item) => item.id === "qty_writein_5in_nora_wafer").pn, "NCSC-R6W2TWMPW");
+  assert.equal(items.find((item) => item.id === "qty_writein_4in_nora_wafer").pn, "NCSC-R4W2TWMPW");
+  assert.equal(items.some((item) => /HLB6LSFS5|HLB4LSFS5/.test(item.model)), false);
   assert.match(html, /remapRetiredQty\(L\.qty/);
 });
