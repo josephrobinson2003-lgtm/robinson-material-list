@@ -363,7 +363,7 @@ maybe("File away from the job page drops the saved screen and returns to the lis
   assert.ok(!card || card.offsetParent === null || !card.textContent.trim() || !w.document.querySelector('[data-file-job="job_rush"]'), "back on the list");
   assert.equal(w.document.querySelector('[data-file-job="job_rush"]'), null, "the filed job left the active list");
   assert.ok(w.document.querySelector('[data-restore-job="job_rush"]'), "it now sits under Filed with Restore");
-  assert.match(w.document.getElementById("app_version_tag").textContent, /^v1\.10\.26$/);
+  assert.match(w.document.getElementById("app_version_tag").textContent, /^v1\.10\.27$/);
 });
 
 maybe("opening a contractor loads its jobs in the background, 3 at a time, skipping fresh ones", async () => {

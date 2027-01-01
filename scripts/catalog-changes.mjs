@@ -60,5 +60,10 @@ export function applyCatalogChanges(catalog) {
   const retired = Object.assign({}, out.retired || {});
   for (const [oldId, newId] of Object.entries(CATALOG_RETIRED)) if (!live.has(oldId)) retired[oldId] = newId;
   if (Object.keys(retired).length) out.retired = retired;
+  // Quick T&M tab list: keep it, and point any retired id at the item that replaced it.
+  if (Array.isArray(out.quickTm)) {
+    const seen = new Set();
+    out.quickTm = out.quickTm.map((id) => (live.has(id) ? id : retired[id])).filter((id) => id && live.has(id) && !seen.has(id) && seen.add(id));
+  }
   return out;
 }

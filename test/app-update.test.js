@@ -4,8 +4,8 @@ import { readFileSync } from "node:fs";
 import { APP_VERSION_CODE, APP_VERSION_NAME, openUpdateUrl, updateOffer } from "../js/app-update.js";
 
 test("an update is offered only when the server versionCode is newer and the URL is https", () => {
-  assert.equal(APP_VERSION_CODE, 43);
-  assert.equal(APP_VERSION_NAME, "1.10.26");
+  assert.equal(APP_VERSION_CODE, 44);
+  assert.equal(APP_VERSION_NAME, "1.10.27");
   assert.equal(updateOffer(43, null), null);
   assert.equal(updateOffer(43, { ok: true }), null);
   assert.equal(updateOffer(43, { update: null }), null);
@@ -34,6 +34,6 @@ test("the materials page and service worker ship the update banner assets", () =
   assert.match(ui, /postBackend/);
   assert.equal(ui.includes('callBackend("/api/app-version"'), false);
   assert.match(sw, /\.\/js\/app-update\.js/);
-  assert.match(gradle, /versionCode 43/);
-  assert.match(gradle, /versionName "1\.10\.26"/);
+  assert.match(gradle, /versionCode 44/);
+  assert.match(gradle, /versionName "1\.10\.27"/);
 });

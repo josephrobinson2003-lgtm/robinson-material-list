@@ -430,6 +430,7 @@ h3{margin:12px 0 6px;font-size:15px}
 <button type="button" class="updatebar" id="update_banner" hidden>Update available – tap to install</button>
 <nav class="apptabs" aria-label="Sections">
   <button type="button" class="apptab on" data-tab="materials" aria-pressed="true">Materials</button>
+  <button type="button" class="apptab" data-tab="quicktm" aria-pressed="false">Quick T&amp;M</button>
   <button type="button" class="apptab" data-tab="timecards" aria-pressed="false">Timecards</button>
   <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Jobs</button>
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
@@ -488,6 +489,33 @@ h3{margin:12px 0 6px;font-size:15px}
   </section>
 </form>
 <footer class="foot">Robinson Electrical LLC &middot; 314-578-4050 &middot; Lists save on this phone (last 3). <button type="button" class="textlink privacy-reopen">Privacy notice</button></footer>
+</main>
+<main id="quicktm_panel" hidden>
+  <p class="hint" id="quick_hint">The items that repeat on T&amp;M jobs. This is the same list as Materials: set quantities here, fill in the job, then tap Send.</p>
+  <div id="quick_job_slot"></div>
+  <section class="card" id="quick_items_card">
+    <h2>Quick T&amp;M</h2>
+    <div id="quick_items"></div>
+  </section>
+  <section class="card" id="quick_extra_card" hidden>
+    <h2>Also on this list</h2>
+    <div id="quick_extra"></div>
+  </section>
+  <section class="card searchcard" id="quick_search_card">
+    <label class="f" for="quick_search">Search all materials</label>
+    <input class="t" id="quick_search" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name, size, or part number">
+    <div class="hint" id="quick_search_hint">Type a name, size, or part number to search every material.</div>
+    <div id="quick_search_results"></div>
+  </section>
+  <section class="card" id="quick_write_card">
+    <h2>Write in an item</h2>
+    <div class="orow"><input class="t" type="text" id="quick_write_name" placeholder="Item not in the catalog" autocapitalize="sentences" aria-label="Write-in item"><input class="q" type="number" inputmode="numeric" min="0" id="quick_write_qty" placeholder="Qty" aria-label="Write-in quantity"><button type="button" class="btn secondary" id="quick_write_add">Add</button></div>
+    <div id="quick_others"></div>
+  </section>
+  <div class="actions">
+    <button type="button" class="btn secondary" id="quick_prevlists">Previous Lists</button>
+    <button type="button" class="btn secondary" id="quick_newlist">New list</button>
+  </div>
 </main>
 <div id="crew_panels"><div class="loading" role="status" aria-live="polite"><svg class="load-ring" viewBox="0 0 100 100" width="72" height="72" aria-hidden="true"></svg><p class="load-label">Loading…</p></div></div>
 
@@ -924,7 +952,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20270101f";
+var APP_VERSION = "20270101g";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -1017,6 +1045,7 @@ function applyCatalog(data){
   CATS = [];
   CATALOG_META = {version: (data && data.version) || ""};
   CATALOG_RETIRED = (data && data.retired && typeof data.retired === "object") ? data.retired : {};
+  if (data && Array.isArray(data.quickTm) && data.quickTm.length) QUICK_TM = data.quickTm.map(String);
   ((data && data.menus) || []).forEach(function(menu){
     var items = (menu.items || []).map(function(it){
       return {
@@ -1083,6 +1112,7 @@ function renderCatalog(){
   });
   ITEM_BY_ID = {};
   CATS.forEach(function(c){ c.items.forEach(function(it){ ITEM_BY_ID[it.id]=it; }); });
+  if (typeof quickTmOn !== "undefined" && quickTmOn) renderQuickTm();
 }
 function restoreRows(){
   CATS.forEach(function(cat, ci){
@@ -1389,6 +1419,10 @@ function update(){
   var sub=[]; if(pieces) sub.push(fmtQty(pieces)+" pcs"); if(ft) sub.push(fmtQty(ft)+" ft");
   $("cntsub").textContent = lines ? sub.join(" \u00b7 ") || "entered" : "No items entered yet";
   persistActive();
+  if (typeof quickTmOn !== "undefined" && quickTmOn && !quickSyncing){
+    quickSyncing = true;
+    try { syncAllQuick(); var qo = $("quick_others"); if (!(qo && document.activeElement && qo.contains(document.activeElement))) renderQuickOthers(); renderQuickExtra(quickIds()); } finally { quickSyncing = false; }
+  }
 }
 
 function todayISO(){ var d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); }
@@ -2133,6 +2167,224 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
     }).then(function(reg){ if (reg && reg.update) reg.update(); }).catch(function(){});
   });
 }
+
+/* ---------- Quick T&M tab (1.10.27) ----------
+   A short list of the items that repeat on Horn T&M lists. It edits the same list as the Materials tab:
+   each quick row writes into the Materials quantity input, so saving, the PDF, Send, and the server copy are unchanged.
+   The item set comes from catalog.quickTm (served by /api/catalog), so it can be tuned on the server. */
+var QUICK_TM_FALLBACK = ["qty_single_gang_plastic_box","qty_stack_its_cable_stackers","qty_three_gang_plastic_box","qty_fiberglass_bar_hanger_light_box","qty_5in_halo_can_light","qty_two_gang_plastic_box","qty_1900_plastic_box_1_2in_single_mud_ring","qty_12_2_romex","qty_110cfm_panasonic_fan","qty_14_2_romex","qty_single_pole_toggle_switch","qty_tr_gfci_receptacle","qty_three_gang_switch_plate","qty_single_gang_blank_cover","qty_milwaukee_staples_box_of_600","qty_14_3_romex","qty_fiberglass_round_nail_on_box","qty_pancake_box","qty_80cfm_panasonic_fan","qty_3_way_toggle_switch","qty_tr_duplex_receptacle","qty_single_gang_switch_plate","qty_duplex_receptacle_plate","qty_decor_single_gang_plate","qty_writein_led_4_foot","qty_kidde_smoke_detector","qty_kidde_smoke_co_combo","qty_kidde_wireless_smoke_detector","qty_kidde_wireless_bridge_unit","qty_fan_brace_box","qty_omni_wire","qty_single_gang_cut_in_box","qty_purple_wire_nuts","qty_6_3_nmb_romex"];
+var QUICK_TM = QUICK_TM_FALLBACK.slice();
+var quickJobHome = null;
+var quickTmOn = false;
+var quickSyncing = false;
+
+function quickIds(){
+  var seen = {}, out = [];
+  QUICK_TM.forEach(function(id){
+    var to = CATALOG_RETIRED[id] || id;
+    if (!ITEM_BY_ID[to] || seen[to]) return;
+    seen[to] = 1; out.push(to);
+  });
+  return out;
+}
+function quickRowHtml(it, prefix){
+  var src = $(it.id);
+  var val = src && num(src.value) ? esc(src.value) : "";
+  return '<div class="row" data-quick-id="'+esc(it.id)+'"><div class="name">'+esc(it.name)+'<span class="u">'+esc(unitText(it))+'</span><span class="cat-tag">'+esc(it.category||"")+'</span></div>'+
+    '<div class="step"><button type="button" class="minus" data-qd="-1" aria-label="Less '+esc(it.name)+'">&minus;</button>'+
+    '<input type="number" inputmode="numeric" pattern="[0-9]*" min="0" step="'+it.step+'" id="'+prefix+esc(it.id)+'" value="'+val+'" placeholder="0" aria-label="'+esc(it.name)+' quantity">'+
+    '<button type="button" class="plus" data-qd="1" aria-label="More '+esc(it.name)+'">+</button></div></div>';
+}
+function renderQuickTm(){
+  var box = $("quick_items");
+  if (!box) return;
+  var ids = quickIds();
+  var html = "", lastCat = "";
+  ids.forEach(function(id){
+    var it = ITEM_BY_ID[id];
+    if (it.category && it.category !== lastCat){ html += '<div class="subgroup">'+esc(it.category)+'</div>'; lastCat = it.category; }
+    html += quickRowHtml(it, "quick_");
+  });
+  box.innerHTML = html || '<div class="emptycat">No quick items are set. Use the search below.</div>';
+  renderQuickExtra(ids);
+  renderQuickOthers();
+  renderQuickSearch();
+  paintQuickCounts();
+}
+function renderQuickExtra(ids){
+  var card = $("quick_extra_card"), box = $("quick_extra");
+  if (!card || !box) return;
+  var inQuick = {}; ids.forEach(function(id){ inQuick[id] = 1; });
+  var html = "";
+  CATS.forEach(function(c){ c.items.forEach(function(it){
+    var src = $(it.id);
+    if (!inQuick[it.id] && src && num(src.value)) html += quickRowHtml(it, "quickx_");
+  }); });
+  box.innerHTML = html;
+  card.hidden = !html;
+}
+function renderQuickOthers(){
+  var box = $("quick_others");
+  if (!box) return;
+  var html = "";
+  for (var i=1;i<=OTHER_ROWS;i++){
+    var n = $("other_name_"+i), q = $("other_qty_"+i);
+    if (!n || !q) continue;
+    if (!n.value.trim() && !num(q.value)) continue;
+    html += '<div class="orow" data-quick-other="'+i+'"><input class="t" type="text" data-qo-name="'+i+'" value="'+esc(n.value)+'" aria-label="Write-in item '+i+'">'+
+      '<input class="q" type="number" inputmode="numeric" min="0" data-qo-qty="'+i+'" value="'+esc(q.value)+'" placeholder="Qty" aria-label="Write-in item '+i+' quantity">'+
+      '<button type="button" class="textlink" data-qo-remove="'+i+'">Remove</button></div>';
+  }
+  box.innerHTML = html;
+}
+function renderQuickSearch(){
+  var input = $("quick_search"), box = $("quick_search_results"), hint = $("quick_search_hint");
+  if (!input || !box) return;
+  var q = String(input.value || "");
+  box.innerHTML = "";
+  if (!q.trim()){ if (hint) hint.textContent = "Type a name, size, or part number to search every material."; return; }
+  var hits = [];
+  CATS.forEach(function(c){ c.items.forEach(function(it){ if (itemMatches(it, q)) hits.push(it); }); });
+  hits.sort(function(a, b){ return searchScore(b, q) - searchScore(a, q) || String(a.name).localeCompare(String(b.name), undefined, {numeric:true}); });
+  var shown = hits.slice(0, 40);
+  shown.forEach(function(it){ box.insertAdjacentHTML("beforeend", quickRowHtml(it, "quicks_")); });
+  if (!hits.length) box.appendChild(el("div", {"class":"emptycat", "id":"quick_search_empty"}, "No materials match. Use Write in an item below."));
+  if (hint) hint.textContent = hits.length ? (hits.length + (hits.length===1 ? " match" : " matches") + (hits.length > shown.length ? ", showing the first 40" : "") + ". Set a quantity to add it to this list.") : "No materials match. Use Write in an item below.";
+}
+function paintQuickCounts(){
+  var panel = $("quicktm_panel");
+  if (!panel) return;
+  Array.prototype.forEach.call(panel.querySelectorAll(".row[data-quick-id]"), function(row){
+    var src = $(row.getAttribute("data-quick-id"));
+    row.classList.toggle("has", !!(src && num(src.value)));
+  });
+}
+/** Copy every quick-tab row for this item from the Materials input, except the one being typed in. */
+function syncQuickFromMain(id){
+  var src = $(id);
+  if (!src) return;
+  var panel = $("quicktm_panel");
+  if (!panel) return;
+  Array.prototype.forEach.call(panel.querySelectorAll('.row[data-quick-id="'+id+'"] input[type="number"]'), function(inp){
+    if (document.activeElement === inp) return;
+    inp.value = num(src.value) ? src.value : "";
+  });
+}
+function syncAllQuick(){
+  var panel = $("quicktm_panel");
+  if (!panel) return;
+  var ids = {};
+  Array.prototype.forEach.call(panel.querySelectorAll(".row[data-quick-id]"), function(row){ ids[row.getAttribute("data-quick-id")] = 1; });
+  Object.keys(ids).forEach(syncQuickFromMain);
+  paintQuickCounts();
+}
+function setMainQty(id, value){
+  var src = $(id);
+  if (!src) return;
+  var n = num(value);
+  src.value = n ? fmtQty(n) : "";
+  update();
+  syncQuickFromMain(id);
+  paintQuickCounts();
+}
+function bindQuickTm(){
+  var panel = $("quicktm_panel");
+  if (!panel) return;
+  panel.addEventListener("click", function(e){
+    var b = e.target.closest && e.target.closest("button[data-qd]");
+    if (b){
+      var row = b.closest(".row[data-quick-id]");
+      var it = ITEM_BY_ID[row.getAttribute("data-quick-id")];
+      var src = $(it.id);
+      var v = num(src && src.value) + parseInt(b.getAttribute("data-qd"), 10) * it.step;
+      if (v < 0) v = 0;
+      setMainQty(it.id, v);
+      if (row.closest("#quick_search_results")) renderQuickExtra(quickIds());
+      return;
+    }
+    var rm = e.target.closest && e.target.closest("[data-qo-remove]");
+    if (rm){
+      var i = rm.getAttribute("data-qo-remove");
+      $("other_name_"+i).value = ""; $("other_qty_"+i).value = "";
+      update(); renderQuickOthers();
+    }
+  });
+  panel.addEventListener("input", function(e){
+    var t = e.target;
+    if (t.id === "quick_search"){ renderQuickSearch(); return; }
+    var row = t.closest && t.closest(".row[data-quick-id]");
+    if (row && t.type === "number"){
+      var id = row.getAttribute("data-quick-id");
+      var src = $(id);
+      if (src){ src.value = t.value; update(); syncQuickFromMain(id); paintQuickCounts(); }
+      return;
+    }
+    if (t.hasAttribute && t.hasAttribute("data-qo-name")){ $("other_name_"+t.getAttribute("data-qo-name")).value = t.value; update(); }
+    if (t.hasAttribute && t.hasAttribute("data-qo-qty")){ $("other_qty_"+t.getAttribute("data-qo-qty")).value = t.value; update(); }
+  });
+  panel.addEventListener("change", function(e){
+    var t = e.target;
+    var row = t.closest && t.closest(".row[data-quick-id]");
+    if (row && t.type === "number"){
+      var n = num(t.value); t.value = n ? fmtQty(n) : "";
+      setMainQty(row.getAttribute("data-quick-id"), n);
+      if (row.closest("#quick_search_results")) renderQuickExtra(quickIds());
+    }
+    if (t.hasAttribute && t.hasAttribute("data-qo-qty")){ var m = num(t.value); t.value = m ? fmtQty(m) : ""; $("other_qty_"+t.getAttribute("data-qo-qty")).value = t.value; update(); renderQuickOthers(); }
+  });
+  $("quick_write_add").addEventListener("click", addQuickWriteIn);
+  $("quick_write_name").addEventListener("keydown", function(e){ if (e.key === "Enter"){ e.preventDefault(); addQuickWriteIn(); } });
+  // Changes made on the Materials tab show on the quick rows too.
+  document.addEventListener("input", function(e){ if (quickTmOn && e.target && ITEM_BY_ID[e.target.id]) syncQuickFromMain(e.target.id); });
+  document.addEventListener("click", function(e){
+    var b = e.target.closest && e.target.closest("#mat_lists button[data-d]");
+    if (b && quickTmOn){ var row = b.closest(".row"); if (row) syncQuickFromMain(row.getAttribute("data-id")); }
+  });
+}
+function addQuickWriteIn(){
+  var nameEl = $("quick_write_name"), qtyEl = $("quick_write_qty");
+  var name = nameEl.value.trim();
+  if (!name){ toast("Type the item name first"); nameEl.focus(); return; }
+  var slot = 0;
+  for (var i=1;i<=OTHER_ROWS;i++){ if (!$("other_name_"+i).value.trim() && !num($("other_qty_"+i).value)){ slot = i; break; } }
+  if (!slot){ toast("All " + OTHER_ROWS + " write-in rows are used. Remove one first.", 4000); return; }
+  var q = num(qtyEl.value);
+  $("other_name_"+slot).value = name;
+  $("other_qty_"+slot).value = q ? fmtQty(q) : "";
+  nameEl.value = ""; qtyEl.value = "";
+  update();
+  renderQuickOthers();
+  toast("Added " + name);
+}
+/** Show the Quick T&M tab: the Job Info card (date, customer, job address) moves here, and the Send bar stays. */
+function showQuickTm(on){
+  var panel = $("quicktm_panel");
+  if (!panel) return;
+  var card = $("job_info_card");
+  if (card && !quickJobHome) quickJobHome = {parent: card.parentNode, next: card.nextSibling};
+  quickTmOn = !!on;
+  panel.hidden = !on;
+  if (!card || !quickJobHome) return;
+  if (on){
+    $("quick_job_slot").appendChild(card);
+    card.hidden = false;
+    renderQuickTm();
+  } else if (card.parentNode !== quickJobHome.parent){
+    quickJobHome.parent.insertBefore(card, quickJobHome.next);
+  }
+}
+
+bindQuickTm();
+window.RobinsonMaterials = {
+  showQuick: showQuickTm,
+  quickIds: quickIds,
+  refreshQuick: function(){ if (quickTmOn) renderQuickTm(); },
+  // The page loads its catalog before the server connection exists, so ask the server again once it does.
+  refreshCatalog: function(){ return refreshCatalogFromServer({version: CATALOG_META.version}); }
+};
+$("quick_prevlists").addEventListener("click", openPrevious);
+$("quick_newlist").addEventListener("click", function(){ startNewList(); renderQuickTm(); });
+
 })();
 
 </script>

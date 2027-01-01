@@ -57,6 +57,12 @@ let scopeView = null;
 let scopeMessage = "";
 /** Jobs with a File away or Restore call in flight, and the last error per job, shown right on the row. */
 const filingJobs = new Set();
+/** Jobs filed on tap whose server call has not answered yet. A list refresh must not bring them back. */
+const optimisticFiled = new Set();
+function keepOptimisticFiled() {
+  if (!optimisticFiled.size) return;
+  ((jobs && jobs.jobs) || []).forEach((job) => { if (job && optimisticFiled.has(job.jobId)) job.status = "filed"; });
+}
 const fileErrors = {};
 let jobMessage = "";
 let canEditJobs = false;
@@ -292,6 +298,7 @@ export async function startCrewApp() {
       return callBackend("/api/catalog", {}).then((result) => (result && result.data && result.data.catalog) || null);
     }
   };
+  if (window.RobinsonMaterials && window.RobinsonMaterials.refreshCatalog) window.RobinsonMaterials.refreshCatalog().catch(() => {});
   window.RobinsonJobs = {
     idFor: jobIdForLabel,
     list() { return jobsForMaterials(jobs, serverJobIds); },
@@ -358,6 +365,7 @@ async function refreshSharedJobs() {
     serverJobIds = remote.data.jobs.filter((job) => job.status !== "filed" && job.status !== "proposal" && job.status !== "archived").map((job) => job.jobId);
     canEditJobs = remote.data.canEdit === true;
     jobs = mergeServerJobs(jobs, remote.data.jobs);
+    keepOptimisticFiled();
     saveJobBook(jobs);
     fillJobList();
     return true;
@@ -2766,27 +2774,37 @@ async function fileJob(jobId, filing) {
   const fromDetail = openJobId === jobId;
   filingJobs.add(jobId);
   delete fileErrors[jobId];
-  showAppToast(filing ? "Filing this job away…" : "Restoring this job…", "busy");
-  draw(); show("scope");
+  const local = ((jobs && jobs.jobs) || []).find((item) => item && item.jobId === jobId);
+  const before = local ? local.status : "";
+  if (filing) {
+    // Optimistic: the row leaves the active list on tap. It comes back only if the server refuses.
+    if (local) local.status = "filed";
+    optimisticFiled.add(jobId);
+    if (fromDetail) openJobId = "";
+    listSignature = "";
+    showAppToast("Filing…", "busy");
+    draw(); show("scope");
+  } else {
+    showAppToast("Restoring this job…", "busy");
+    draw(); show("scope");
+  }
   let remote;
   try { remote = await callJobsBackend(filing ? "/api/jobs/file" : "/api/jobs/unfile", { jobId }); }
-  finally { filingJobs.delete(jobId); }
-  if (remote.signedOut) { hideAppToast(); draw(); show("scope"); return; }
+  catch (err) { remote = { ok: false, data: { error: "network" } }; }
+  finally { filingJobs.delete(jobId); optimisticFiled.delete(jobId); }
+  if (remote.signedOut) {
+    if (filing && local) local.status = before || "active";
+    hideAppToast(); draw(); show("scope"); return;
+  }
   if (!remote.ok || (remote.data && remote.data.error)) {
     const failed = "Could not " + (filing ? "file" : "restore") + " this job. " + jobsFailText(remote);
+    if (filing && local) local.status = before || "active";
     fileErrors[jobId] = failed;
     scopeMessage = failed;
     showAppToast(failed, "error");
     draw(); show("scope");
     return;
   }
-  // Confirmed by the server: fade the row out, then drop it from the active list right away.
-  const leaving = document.querySelector('[data-job-row="' + jobId + '"]');
-  if (leaving && filing) {
-    leaving.classList.add("re-leaving");
-    await new Promise((done) => setTimeout(done, 280));
-  }
-  const local = ((jobs && jobs.jobs) || []).find((item) => item && item.jobId === jobId);
   if (local) local.status = filing ? "filed" : "active";
   invalidateJob(jobId);
   try { jobCache().dropList(); } catch { /* nothing saved */ }
@@ -3708,6 +3726,7 @@ function show(tab) {
   currentTab = tab;
   const materials = $("materials_panel");
   const bar = $("material_bar");
+  if (window.RobinsonMaterials && window.RobinsonMaterials.showQuick) window.RobinsonMaterials.showQuick(tab === "quicktm");
   const label = $("section_label");
   const time = $("timecards_panel");
   const photos = $("photos_panel");
@@ -3715,14 +3734,14 @@ function show(tab) {
   const pto = $("pto_panel");
   const tracker = $("tracker_panel");
   if (materials) materials.hidden = tab !== "materials";
-  if (bar) bar.hidden = tab !== "materials";
+  if (bar) bar.hidden = tab !== "materials" && tab !== "quicktm";
   if (time) time.hidden = tab !== "timecards";
   if (photos) photos.hidden = tab !== "photos";
   if (scope) scope.hidden = tab !== "scope";
   if (pto) pto.hidden = tab !== "pto";
   if (tracker) tracker.hidden = tab !== "tracker";
   if (label) {
-    const names = { photos: "Jobs", timecards: "Time clock", scope: "Jobs", pto: "PTO Tracker", tracker: "Jobs" };
+    const names = { photos: "Jobs", timecards: "Time clock", scope: "Jobs", pto: "PTO Tracker", tracker: "Jobs", quicktm: "Quick T&M List" };
     label.textContent = names[tab] || "Job Material List";
   }
   if (tab === "scope" && !scheduleLoaded) {

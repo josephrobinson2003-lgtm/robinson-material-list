@@ -1,5 +1,5 @@
 {
-  "version": "20270101b",
+  "version": "20270101c",
   "generatedAt": "2026-12-30T22:30:00.000Z",
   "source": "Price Book",
   "menus": [
@@ -8274,5 +8274,41 @@
     "qty_pb_carlon_1_gang_old_work_box_20_cu_in_carlon_1g_ow_20cu": "qty_single_gang_cut_in_box",
     "qty_pb_halo_5_ic_airtight_remodel_housing_halo_e5ricat": "qty_5in_halo_cut_in_remodel_can",
     "qty_6in_wafer_can_light": "qty_writein_5in_nora_wafer"
-  }
+  },
+  "quickTm": [
+    "qty_single_gang_plastic_box",
+    "qty_stack_its_cable_stackers",
+    "qty_three_gang_plastic_box",
+    "qty_fiberglass_bar_hanger_light_box",
+    "qty_5in_halo_can_light",
+    "qty_two_gang_plastic_box",
+    "qty_1900_plastic_box_1_2in_single_mud_ring",
+    "qty_12_2_romex",
+    "qty_110cfm_panasonic_fan",
+    "qty_14_2_romex",
+    "qty_single_pole_toggle_switch",
+    "qty_tr_gfci_receptacle",
+    "qty_three_gang_switch_plate",
+    "qty_single_gang_blank_cover",
+    "qty_milwaukee_staples_box_of_600",
+    "qty_14_3_romex",
+    "qty_fiberglass_round_nail_on_box",
+    "qty_pancake_box",
+    "qty_80cfm_panasonic_fan",
+    "qty_3_way_toggle_switch",
+    "qty_tr_duplex_receptacle",
+    "qty_single_gang_switch_plate",
+    "qty_duplex_receptacle_plate",
+    "qty_decor_single_gang_plate",
+    "qty_writein_led_4_foot",
+    "qty_kidde_smoke_detector",
+    "qty_kidde_smoke_co_combo",
+    "qty_kidde_wireless_smoke_detector",
+    "qty_kidde_wireless_bridge_unit",
+    "qty_fan_brace_box",
+    "qty_omni_wire",
+    "qty_single_gang_cut_in_box",
+    "qty_purple_wire_nuts",
+    "qty_6_3_nmb_romex"
+  ]
 }
