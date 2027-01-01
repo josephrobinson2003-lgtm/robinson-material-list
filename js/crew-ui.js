@@ -1077,32 +1077,7 @@ function drawUnsafe() {
       </details>
       ${serverCard()}`)}
     </section>
-    <section id="photos_panel" class="crew" hidden>${guardHtml("Job photos", () => `
-      ${appStarting ? loadingHtml({ label: "Loading…", compact: true }) : ""}
-      <p class="pilot">${photosConnected ? "Job photos upload into that job's Photos folder." : "Job photos are not connected."} Employees do not sign in to Microsoft.</p>
-      <div class="statusline"><b>${photosConnected ? "Connected" : "Not connected"}</b><span>${photosConnected ? "Tap Upload to send the photos saved on this phone. Copies stay on the phone." : "Joe connects the private photo server once. Browsing and upload stay off until then. Pictures you pick stay on this phone."}</span></div>
-      <section class="card"><h2>Look up a past job</h2>
-        <p class="hint">Pick the job. Its client on the shared list chooses the contractor folder. Rough-In, Trim, or Finished stays inside Photos. Older photos still in Job Photos keep showing until they are moved. Nothing here can be deleted or renamed.</p>
-        <p id="ph_browse">${esc(auth.reason === "not-connected" ? "Past photos are not loaded." : photoPlaceLine())}</p>
-      </section>
-      <section class="card"><h2>Add photos</h2>
-        <div class="fields">
-          <div class="full"><p class="hint">${esc(photoPlaceLine())}</p></div>
-          <div class="full"><label class="f" for="ph_job">Job address</label><input class="t" id="ph_job" list="shared_jobs" value="${esc(state.jobDraft)}"></div>
-          <div class="full"><label class="f" for="ph_stage">Stage</label><select class="t" id="ph_stage">${STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("")}</select></div>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn secondary" id="ph_use">Use this job</button>
-          <button type="button" class="btn secondary" id="ph_suggest">Suggest job from where I am</button>
-          <label class="btn secondary attach" for="ph_files">Add photos</label>
-          <input class="filepick" id="ph_files" type="file" accept="image/*" multiple>
-          <button type="button" class="btn" id="ph_upload">Upload</button>
-        </div>
-        <p class="hint">Add photos uses the phone's picker for pictures you choose. It does not open the whole camera roll, and where you are now is not treated as the place an older photo was taken. The file name is chosen for you.</p>
-        <p class="hint">${esc(photoMessage)}</p>
-        <div id="ph_list">${photoHtml()}</div>
-      </section>`)}
-    </section>
+    <section id="photos_panel" class="crew" hidden></section>
     <section id="scope_panel" class="crew" hidden>
       <p class="pilot">Each contractor's jobs, with the proposal, photos, materials, and T&amp;M in one place. Task prices are not shown.</p>
       ${guardHtml("Jobs", () => openJobId ? jobScreenHtml() : jobListHtml())}
@@ -1110,9 +1085,7 @@ function drawUnsafe() {
     <section id="pto_panel" class="crew" hidden>
       ${guardHtml("PTO", () => ptoScreen())}
     </section>
-    <section id="tracker_panel" class="crew" hidden>
-      ${guardHtml("Job Tracker", () => trackerScreenHtml())}
-    </section>`;
+    <section id="tracker_panel" class="crew" hidden></section>`;
   try {
   $on("tc_name").addEventListener("change", async () => {
     state = setEmployeeName(state, $("tc_name").value).state;
@@ -1248,7 +1221,12 @@ function drawUnsafe() {
   root.querySelectorAll("[data-unfile-job]").forEach((button) => button.addEventListener("click", () => fileJob(button.getAttribute("data-unfile-job"), false)));
   root.querySelectorAll("[data-accept-proposal]").forEach((button) => button.addEventListener("click", () => acceptProposal(button.getAttribute("data-accept-proposal"))));
   root.querySelectorAll("[data-archive-job]").forEach((button) => button.addEventListener("click", () => archiveJob(button.getAttribute("data-archive-job"))));
-  root.querySelectorAll("[data-restore-job]").forEach((button) => button.addEventListener("click", () => restoreJob(button.getAttribute("data-restore-job"))));
+  root.querySelectorAll("[data-restore-job]").forEach((button) => button.addEventListener("click", () => {
+    const jobId = button.getAttribute("data-restore-job");
+    const job = (jobs.jobs || []).find((item) => item.jobId === jobId);
+    if (job && job.status === "filed") fileJob(jobId, false);
+    else restoreJob(jobId);
+  }));
   // Bound on the elements themselves, so a pick that finishes after a redraw still lands (a replaced input keeps its own listener).
   if ($("job_photo_files")) $("job_photo_files").addEventListener("change", (event) => onJobPhotosPicked(event.target));
   if ($("job_photo_stage")) $("job_photo_stage").addEventListener("change", (event) => { jobPhotoStage = event.target.value; });
@@ -1286,7 +1264,7 @@ function drawUnsafe() {
     photoMessage = !transport.configured
       ? "Not connected. Photos stay on this phone. Nothing was uploaded."
       : sent + " uploaded." + (failed ? " " + failed + " did not upload and stay on this phone." : "");
-    await persist(); draw(); show("photos");
+    await persist(); draw(); show("scope");
   });
   } catch (err) { reportError("pto buttons", err); }
   try {
@@ -1857,11 +1835,13 @@ function jobListHtml() {
         <div class="actions">
           <button type="button" class="btn secondary" id="scope_find">Find bid from where I am</button>
         </div>
+        <label class="f" for="job_search">Find a job</label>
+        <input class="t" type="search" id="job_search" value="${esc(jobSearch)}" placeholder="Address or contractor" autocomplete="off">
         <h3>Contractors</h3>
         <div id="scope_jobs">${jobButtons()}</div>
       </section>
       ${scheduleHtml()}
-      ${archivedJobsHtml()}
+      ${otherAddressPhotosHtml()}
       ${canEditJobs ? jobEditorHtml() : ""}`;
 }
 
@@ -1886,32 +1866,84 @@ function archivedJobsHtml() {
   return '<details class="card" data-group="archived"><summary>Archived (' + rows.length + ")</summary>" + body + "</details>";
 }
 
+let jobSearch = "";
+
+function savedOpenGroups() {
+  try { return JSON.parse(localStorage.getItem("re_jobs_open_groups") || "[]"); } catch { return []; }
+}
+
+function rememberOpenGroups() {
+  const groups = [];
+  document.querySelectorAll("#scope_jobs details[data-group]").forEach((node) => {
+    if (node.open) groups.push(node.getAttribute("data-group"));
+  });
+  try { localStorage.setItem("re_jobs_open_groups", JSON.stringify(groups)); } catch { /* the list still works */ }
+}
+
+function jobMatchesSearch(job, query) {
+  if (!query) return true;
+  const hay = (String(job.jobLabel || "") + " " + String(job.client || "") + " " + String(job.status || "")).toLowerCase();
+  return hay.indexOf(query) !== -1;
+}
+
+function jobStatusWord(job) {
+  if (!job) return "";
+  if (job.status === "proposal") return "Proposal";
+  if (job.status === "filed" || job.status === "archived") return "Filed";
+  return "Active";
+}
+
+function jobRowHtml(job, filed) {
+  const current = job.jobId === jobReturn.jobId ? " current" : "";
+  const tag = job.status === "proposal" ? '<span class="tag">Proposal</span> ' : "";
+  const pick = '<button type="button" class="listpick' + current + '" data-scope-job="' + esc(job.jobId) + '">' + tag + "<b>" + esc(job.jobLabel) + "</b><span class=\"hint\">" + esc(jobStatusWord(job)) + "</span></button>";
+  let action = "";
+  if (canEditJobs && filed) action = '<button type="button" class="btn secondary" data-restore-job="' + esc(job.jobId) + '">Restore</button>';
+  else if (canEditJobs && job.status !== "proposal") action = '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">File away</button>';
+  else if (canEditJobs && job.status === "proposal") action = '<button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">File away</button>';
+  return '<div class="job-row">' + pick + action + "</div>";
+}
+
+function otherAddressPhotosHtml() {
+  return `<details class="card" id="other_address_photos"><summary>+ Photo for another address</summary>
+    <p class="hint">Use this when the address is not on the job list. Pick the photos, then upload.</p>
+    <div class="fields">
+      <div class="full"><label class="f" for="ph_job">Job address</label><input class="t" id="ph_job" list="shared_jobs" value="${esc(state.jobDraft)}"></div>
+      <div class="full"><label class="f" for="ph_stage">Stage</label><select class="t" id="ph_stage">${STAGES.map((stage) => '<option value="' + stage.id + '">' + esc(stage.label) + "</option>").join("")}</select></div>
+    </div>
+    <div class="actions">
+      <button type="button" class="btn secondary" id="ph_use">Use this job</button>
+      <label class="btn secondary attach" for="ph_files">Add photos</label>
+      <input class="filepick" id="ph_files" type="file" accept="image/*" multiple>
+      <button type="button" class="btn" id="ph_upload">Upload</button>
+    </div>
+    <p class="hint">${esc(photoMessage)}</p>
+    <div id="ph_list">${photoHtml()}</div>
+  </details>`;
+}
+
 function jobButtons() {
   // serverJobIds is null until the server (or the saved copy) has answered: a phone that starts offline must still draw.
   const known = Array.isArray(serverJobIds) ? serverJobIds : [];
   const shared = (jobs.jobs || []).filter((job) => job && (job.source === "server" || known.indexOf(job.jobId) !== -1));
-  const groups = groupJobsByContractor(shared.length ? shared : (jobs.jobs || []));
+  const query = jobSearch.trim().toLowerCase();
+  const source = (shared.length ? shared : (jobs.jobs || [])).filter((job) => jobMatchesSearch(job, query));
+  const groups = groupJobsByContractor(source);
   if (!groups.length && jobsStillLoading()) return loadingHtml({ label: "Loading jobs…" });
-  if (!groups.length) return "<p>No jobs on the shared list yet.</p>";
+  if (!groups.length) return "<p>No jobs match.</p>";
+  const remembered = savedOpenGroups().concat(jobReturn.groups || []);
   return groups.map((group) => {
-    const remembered = jobReturn.groups.indexOf(group.folder) !== -1;
     const holdsLast = !!jobReturn.jobId && group.active.concat(group.proposals || [], group.filed).some((job) => job.jobId === jobReturn.jobId);
-    const open = remembered || holdsLast;
-    const pick = (job) => '<button type="button" class="listpick' + (job.jobId === jobReturn.jobId ? " current" : "") + '" data-scope-job="' + esc(job.jobId) + '">' + esc(job.jobLabel) + "</button>";
-    const proposalPick = (job) => {
-      const bits = [job.proposalNumber, job.proposalAmount].filter(Boolean).join(" · ");
-      const actions = canEditJobs
-        ? '<div class="actions"><button type="button" class="btn" data-accept-proposal="' + esc(job.jobId) + '">Accept</button><button type="button" class="btn secondary" data-archive-job="' + esc(job.jobId) + '">Archive</button></div>'
-        : "";
-      return '<div class="proposal-row"><button type="button" class="listpick" data-scope-job="' + esc(job.jobId) + '"><span class="tag">Proposal</span> ' + esc(job.jobLabel) + (bits ? "<br>" + esc(bits) : "") + "</button>" + actions + "</div>";
-    };
-    const active = group.active.map(pick).join("") || "<p>No active jobs.</p>";
-    const proposals = (group.proposals || []).map(proposalPick).join("");
-    const filedOpen = jobReturn.groups.indexOf(group.folder + "/filed") !== -1 || (!!jobReturn.jobId && group.filed.some((job) => job.jobId === jobReturn.jobId));
+    const open = !!query || remembered.indexOf(group.folder) !== -1 || holdsLast;
+    const count = group.active.length + (group.proposals || []).length;
+    const active = group.active.map((job) => jobRowHtml(job, false)).join("");
+    const proposals = (group.proposals || []).map((job) => jobRowHtml(job, false)).join("");
+    const filedOpen = !!query || remembered.indexOf(group.folder + "/filed") !== -1 || (!!jobReturn.jobId && group.filed.some((job) => job.jobId === jobReturn.jobId));
     const filed = group.filed.length
-      ? '<details data-group="' + esc(group.folder + "/filed") + '"' + (filedOpen ? " open" : "") + '><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map(pick).join("") + "</details>"
+      ? '<details data-group="' + esc(group.folder + "/filed") + '"' + (filedOpen ? " open" : "") + '><summary>Filed (' + group.filed.length + ')</summary>' + group.filed.map((job) => jobRowHtml(job, true)).join("") + "</details>"
       : "";
-    return '<details data-group="' + esc(group.folder) + '"' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + group.active.length + ")</summary>" + active + proposals + filed + "</details>";
+    if (!count && !group.filed.length) return "";
+    return '<details data-group="' + esc(group.folder) + '"' + (open ? " open" : "") + '><summary>' + esc(group.folder) + " (" + count + ")</summary>" + (active || "<p>No active jobs.</p>") + proposals + filed + "</details>";
   }).join("");
 }
 
@@ -2075,8 +2107,8 @@ function jobDetailHtml() {
     ${jobDetail && jobDetail.screenError ? '<p class="warn">' + esc(jobDetail.screenError) + "</p>" : ""}
     ${fileButton}
     ${safeSection("the bid scope", () => scopeView && scopeView.jobId === openJobId ? scopeHtml() : "")}
-    <h3>Left to do</h3>
-    ${safeSection("left to do", () => leftToDoHtml(openJobId))}
+    <h3>To-do</h3>
+    ${safeSection("to-do", () => jobTodoHtml(openJobId))}
     <h3>Proposals</h3>
     ${safeSection("the proposals", () => proposalNote)}
     ${safeSection("the photos", () => photoStageHtml())}
@@ -2220,9 +2252,10 @@ async function acceptProposal(jobId) {
 
 async function archiveJob(jobId) {
   if (!jobId) return;
+  if (!window.confirm("File this job away? It leaves the active list and stays under Filed.")) return;
   const remote = await callBackend("/api/jobs/archive", { jobId });
   if (remote.signedOut) return;
-  jobMessage = remote.data && remote.data.ok ? "Archived. It stays in Archived, and its lists, photos, and time stay attached." : "That job was not archived.";
+  jobMessage = remote.data && remote.data.ok ? "Filed. It stays under Filed, and its lists, photos, and time stay attached." : "That job was not filed.";
   if (remote.data && remote.data.ok) { invalidateAllJobs(); await refreshSharedJobs(); }
   if (openJobId === jobId) openJobId = "";
   draw();
@@ -2722,6 +2755,7 @@ async function pickScopeJob(jobId) {
   if (!openJobId) rememberJobList(jobId);
   else jobReturn.jobId = jobId;
   openJobId = jobId;
+  trackerJobId = jobId;
   refreshTracker().catch(() => {});
   scopeView = null;
   scopeMessage = "Opening this job…";
@@ -3114,7 +3148,7 @@ async function addFiles(fileList) {
   const stage = $("ph_stage").value;
   if (!job) {
     photoMessage = "Confirm the job before adding photos.";
-    draw(); show("photos"); return;
+    draw(); show("scope"); return;
   }
   let added = 0;
   let duplicates = 0;
@@ -3141,7 +3175,7 @@ async function addFiles(fileList) {
   }
   photoMessage = added + " photo" + (added === 1 ? "" : "s") + " saved on this phone." + (duplicates ? " " + duplicates + " duplicate skipped." : "") + (photosConnected ? " Tap Upload to send." : " Not uploaded.");
   await persist();
-  draw(); show("photos");
+  draw(); show("scope");
 }
 
 function download(name, text, type) {
@@ -3186,6 +3220,20 @@ function leftToDoHtml(jobId) {
   if (!open.length) return "<p>Nothing left on this job.</p>";
   return open.map((item) => "<p><b>" + esc(item.text) + "</b>" + (item.category ? " · " + esc(item.category) : "") + (item.note ? "<br>" + esc(item.note) : "") + "</p>").join("")
     + '<div class="actions"><button type="button" class="btn secondary" data-open-tracker="' + esc(jobId) + '">Open Job Tracker</button></div>';
+}
+
+function jobTodoHtml(jobId) {
+  if (trackerMessage && !trackerItems.length) return "<p>" + esc(trackerMessage) + "</p>";
+  const open = itemsForJob(trackerItems, jobId, "open");
+  const done = itemsForJob(trackerItems, jobId, "done");
+  return (open.length ? open.map(trackerItemHtml).join("") : "<p>Nothing open.</p>")
+    + '<details><summary>Done (' + done.length + ")</summary>" + (done.length ? done.map(trackerItemHtml).join("") : "<p>No finished items.</p>") + "</details>"
+    + '<h3>Add an item</h3><div class="fields">'
+    + '<div class="full"><label class="f" for="tracker_text">What is left</label><input class="t" id="tracker_text" placeholder="Fire up the AC"></div>'
+    + '<div class="full"><label class="f" for="tracker_category">Category</label><select class="t" id="tracker_category"><option value="">No category</option>' + TRACKER_CATEGORIES.map((name) => '<option value="' + esc(name) + '">' + esc(name) + "</option>").join("") + "</select></div>"
+    + '<div class="full"><label class="f" for="tracker_note">Note</label><input class="t" id="tracker_note" placeholder="Optional"></div>'
+    + '</div><div class="actions"><button type="button" class="btn" id="tracker_add">Add item</button></div>'
+    + "<p>" + esc(trackerMessage) + "</p>";
 }
 
 function trackerItemHtml(item) {
@@ -3267,11 +3315,21 @@ async function refreshTracker() {
 }
 
 function bindTracker() {
+  const search = $("job_search");
+  if (search) search.addEventListener("input", () => {
+    jobSearch = search.value;
+    const at = search.selectionStart;
+    draw();
+    show("scope");
+    const again = $("job_search");
+    if (again) { again.focus(); try { again.setSelectionRange(at, at); } catch { /* search inputs vary */ } }
+  });
+  document.querySelectorAll("#scope_jobs details[data-group]").forEach((node) => node.addEventListener("toggle", rememberOpenGroups));
   const client = $("tracker_client");
   if (client) client.addEventListener("change", () => {
     trackerClient = client.value;
     draw();
-    show("tracker");
+    show("scope");
   });
   document.querySelectorAll("[data-tracker-job]").forEach((button) => button.addEventListener("click", () => {
     trackerJobId = button.getAttribute("data-tracker-job") || "";
@@ -3311,6 +3369,7 @@ function bindTracker() {
 
 let currentTab = "materials";
 function show(tab) {
+  if (tab === "photos" || tab === "tracker") tab = "scope";
   currentTab = tab;
   const materials = $("materials_panel");
   const bar = $("material_bar");
@@ -3328,7 +3387,7 @@ function show(tab) {
   if (pto) pto.hidden = tab !== "pto";
   if (tracker) tracker.hidden = tab !== "tracker";
   if (label) {
-    const names = { photos: "Job photos", timecards: "Time clock", scope: "Scope", pto: "PTO Tracker", tracker: "Job Tracker" };
+    const names = { photos: "Jobs", timecards: "Time clock", scope: "Jobs", pto: "PTO Tracker", tracker: "Jobs" };
     label.textContent = names[tab] || "Job Material List";
   }
   if (tab === "scope" && !scheduleLoaded) {
@@ -3339,7 +3398,7 @@ function show(tab) {
       show("scope");
     }).catch(() => {});
   }
-  if (tab === "tracker" && !trackerQuiet) refreshTracker().catch(() => {});
+  if (tab === "scope" && !trackerQuiet) refreshTracker().catch(() => {});
   if (tab === "pto" && !ptoQuiet) {
     ptoInitialLoading = true;
     syncPto().then(() => {

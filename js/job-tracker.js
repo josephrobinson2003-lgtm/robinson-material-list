@@ -10,7 +10,7 @@ export function trackerJobs(jobs, items, clientFilter) {
   const wanted = String(clientFilter || "").trim().toLowerCase();
   return (jobs || [])
     .filter((job) => job && job.status !== "archived" && job.status !== "filed")
-    .filter((job) => !wanted || String(job.client || "Homeowners").toLowerCase() === wanted || String(job.client || "").toLowerCase() === wanted)
+    .filter((job) => !wanted || String(job.client || "Homeowners").toLowerCase() === wanted || String(job.client || "").toLowerCase() === wanted || String(job.client || "").toLowerCase().indexOf(wanted) !== -1)
     .map((job) => ({
       jobId: job.jobId,
       jobLabel: job.jobLabel || job.address || "",

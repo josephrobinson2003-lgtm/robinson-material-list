@@ -81,8 +81,8 @@ test("job pages show buttons, not OneDrive links, and 1.10.3 ships the viewer", 
   const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(sw, /\.\/js\/file-viewer\.js/);
   const gradle = readFileSync(new URL("../native/android/app/build.gradle", import.meta.url), "utf8");
-  assert.match(gradle, /versionCode 39/);
-  assert.match(gradle, /versionName "1\.10\.22"/);
+  assert.match(gradle, /versionCode 40/);
+  assert.match(gradle, /versionName "1\.10\.23"/);
   const plugin = readFileSync(new URL("../native/android/app/src/main/java/com/robinsonelectrical/crew/FileOpenerPlugin.java", import.meta.url), "utf8");
   assert.match(plugin, /name = "RobinsonFileOpener"/);
   assert.match(plugin, /FileProvider\.getUriForFile/);
@@ -114,7 +114,7 @@ test("a tapped job opens its own screen with one server call, and back returns t
   assert.match(ui, /addEventListener\("popstate"/);
   assert.match(ui, /loadingHtml\(\{ label: "Loading…" \}\)/);
   assert.match(ui, /data-group="/);
-  assert.match(ui, /jobReturn\.groups\.indexOf\(group\.folder\)/);
+  assert.match(ui, /remembered\.indexOf\(group\.folder\)/);
   assert.match(ui, /window\.scrollTo\(0, y\)/);
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   assert.match(html, /\.skel\{/);

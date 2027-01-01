@@ -24,10 +24,13 @@ test("tracker lists active jobs by most open items and can filter by client", ()
   assert.equal(trackerJobs(jobs, items, "").some((job) => job.jobId === "c"), false);
 });
 
-test("the app has a Tracker tab and a Left to do section", () => {
+test("to-dos live on the Jobs tab, and the old Tracker tab is gone", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
   const ui = readFileSync(new URL("../js/crew-ui.js", import.meta.url), "utf8");
-  assert.match(html, /data-tab="tracker"/);
-  assert.match(ui, /Left to do/);
+  assert.equal(html.includes('data-tab="tracker"'), false);
+  assert.equal(html.includes('data-tab="photos"'), false);
+  assert.match(html, /data-tab="scope"/);
+  assert.match(ui, /To-do/);
   assert.match(ui, /\/api\/tracker/);
+  assert.match(ui, /Photo for another address/);
 });

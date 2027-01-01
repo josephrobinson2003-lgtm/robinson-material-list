@@ -246,6 +246,9 @@ details.menu-more .more-body{padding:0;background:#fff}
 .menu-empty.show{display:block}
 #tracker_panel select.t,#tracker_panel input.t{width:100%;font-size:17px;padding:11px 12px;border:1.5px solid #cfd6e2;border-radius:9px;background:#fff;min-height:48px}
 #tracker_panel .hint,#tracker_panel p{color:var(--text)}
+.job-row{display:flex;gap:8px;align-items:center;margin:0 0 8px}
+.job-row .listpick{flex:1}
+.job-row .btn{flex:0 0 auto;min-height:48px}
 .tracker-job{display:block;width:100%;text-align:left;background:#f7f9fc;border:1.5px solid #c6cfdd;border-radius:12px;padding:12px 14px;margin:0 0 8px;font:inherit;color:inherit;min-height:64px}
 .tracker-job b{display:block}
 .tracker-item{display:flex;gap:8px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
@@ -428,10 +431,8 @@ h3{margin:12px 0 6px;font-size:15px}
 <nav class="apptabs" aria-label="Sections">
   <button type="button" class="apptab on" data-tab="materials" aria-pressed="true">Materials</button>
   <button type="button" class="apptab" data-tab="timecards" aria-pressed="false">Timecards</button>
-  <button type="button" class="apptab" data-tab="photos" aria-pressed="false">Job photos</button>
   <button type="button" class="apptab" data-tab="scope" aria-pressed="false">Jobs</button>
   <button type="button" class="apptab" data-tab="pto" aria-pressed="false">PTO</button>
-  <button type="button" class="apptab" data-tab="tracker" aria-pressed="false">Tracker</button>
 </nav>
 <main id="materials_panel">
 <div class="app-loading" id="materials_loading" role="status" aria-live="polite"></div>
@@ -923,7 +924,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20270101b";
+var APP_VERSION = "20270101c";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
