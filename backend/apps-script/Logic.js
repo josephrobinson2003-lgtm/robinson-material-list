@@ -2587,8 +2587,11 @@ function sundayPtoLines(directory, rows, asOf) {
 var OWNER_PTO_STATUS = "logged";
 var OWNER_PTO_MAX_DAYS = 62;
 
+/** Who may keep a personal PTO log: the owner (and an admin login, which Joe may use). Each login only ever
+ *  reads and changes its own log rows, matched by employeeId, so no one can see anyone else's log. */
 function isOwnerRole(employee) {
-  return !!employee && !employee.revoked && String(employee.role || "").toLowerCase() === "owner";
+  var role = String((employee && employee.role) || "").toLowerCase();
+  return !!employee && !employee.revoked && (role === "owner" || role === "admin");
 }
 
 function isOwnerLogRow(row) {

@@ -2158,12 +2158,12 @@ test("owner PTO log: Joe logs his own days, no approval or calendar, and Jarred 
   const jarredCancel = logic.handleRequest({ method: "POST", path: "/api/pto/cancel", token: "jarred-token-123456", body: { requestId: someId } }, deps);
   assert.notEqual(jarredCancel.status, 202);
   assert.equal(data.rows.filter((row) => row.status === "logged").length, 4);
-  // Admins approve crew PTO but are not the owner: no owner log for them either.
+  // Even as an admin, Jarred only ever sees his own log rows (none), never Joe's.
   const admin = logic.assignEmployeeRole(owner.directory, "Jarred", "admin");
   deps.employees = () => admin.directory;
   const adminView = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
-  assert.equal(JSON.stringify(adminView).includes("own_"), false);
-  assert.equal(adminView.ownLog, undefined);
+  assert.equal(JSON.stringify(adminView).includes("own_"), false, "an admin Jarred still never sees Joe's days");
+  assert.equal(adminView.ownLog.days.length, 0);
   deps.employees = () => owner.directory;
   // Approving Jarred keeps Joe's rows.
   const approved = logic.handleRequest({ method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_j1" } }, deps);
