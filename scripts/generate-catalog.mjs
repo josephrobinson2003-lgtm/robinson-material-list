@@ -6,6 +6,7 @@
  */
 
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
+import { applyCatalogChanges } from "./catalog-changes.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readWorkbook, rowsAsObjects } from "./xlsx-read.mjs";
@@ -414,12 +415,12 @@ export function generateCatalog(workbookPath, options = {}) {
     }
   }
 
-  const catalog = {
+  const catalog = applyCatalogChanges({
     version: options.version || "20261229",
     generatedAt: new Date().toISOString(),
     source: "Price Book",
     menus: menus.filter((menu) => menu.items.length)
-  };
+  });
 
   const report = {
     priceBookRows: records.length,

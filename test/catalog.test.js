@@ -27,7 +27,7 @@ test("catalog generation keeps existing ids, drops prices, and merges duplicate 
   const { catalog: built, report } = generateCatalog(new URL("./fixtures/price-book-mini.xlsx", import.meta.url).pathname, { previous: null, version: "test" });
   const ids = built.menus.flatMap((menu) => menu.items.map((item) => item.id));
   for (const cat of existing) {
-    for (const item of cat.items) assert.equal(ids.includes(item.id), true, item.id);
+    for (const item of cat.items) assert.equal(ids.includes(item.id) || Boolean((built.retired || {})[item.id]), true, item.id);
   }
   assert.equal(ids.filter((id) => id === "qty_14_2_romex").length, 1);
   assert.equal(ids.filter((id) => id === "qty_15amp_single").length, 1);
@@ -85,7 +85,7 @@ test("the crew menu follows the usage proposal and keeps every old id", () => {
   const items = catalog.menus.flatMap((menu) => menu.items.map((item) => ({ ...item, category: menu.name })));
   const ids = new Set(items.map((item) => item.id));
   assert.equal(ids.size, items.length);
-  assert.equal(items.filter((item) => item.source !== "write-in").length, 441);
+  assert.equal(items.filter((item) => item.source !== "write-in").length, 437);
   const plastic = items.find((item) => item.id === "qty_single_gang_plastic_box");
   assert.equal(plastic.name, "1-Gang Plastic Box (nail-on)");
   assert.equal(plastic.aliases.includes("Single Gang Plastic Box"), true);
@@ -99,7 +99,7 @@ test("the crew menu follows the usage proposal and keeps every old id", () => {
   }
   const writeIns = items.filter((item) => item.source === "write-in");
   assert.equal(writeIns.length >= 8, true);
-  for (const name of ["5in Nora Wafer", "4in Nora Wafer", "6in Nicor Wafer", "Octagon Blank Cover", "Drop-Ceiling Bar Spanner Clips", "Shallow Strut", "2-1/2in Strut Straps"]) {
+  for (const name of ["6in Nora Wafer", "4in Nora Wafer", "Octagon Blank Cover", "Drop-Ceiling Bar Spanner Clips", "Shallow Strut", "2-1/2in Strut Straps"]) {
     const item = writeIns.find((row) => row.name === name);
     assert.equal(Boolean(item), true, name);
     assert.equal(item.pn, "");
@@ -116,7 +116,7 @@ test("the crew menu follows the usage proposal and keeps every old id", () => {
 test("shipped catalog has every old id, about 400 items, and no prices", () => {
   const ids = new Set(catalog.menus.flatMap((menu) => menu.items.map((item) => item.id)));
   for (const cat of existing) {
-    for (const item of cat.items) assert.equal(ids.has(item.id), true, item.id);
+    for (const item of cat.items) assert.equal(ids.has(item.id) || ids.has((catalog.retired || {})[item.id]), true, item.id);
   }
   assert.equal(ids.size >= 400, true);
   assert.equal(catalogHasPrices(catalog).length, 0);
@@ -171,4 +171,28 @@ test("saved material payload keeps the item name and part number", () => {
   });
   assert.equal(payload.items[0].name, "12-2 Romex");
   assert.equal(payload.items[0].pn, "13790");
+});
+
+test("retired menu items keep their old ids and point at the item that replaced them", () => {
+  const ids = new Set(catalog.menus.flatMap((menu) => menu.items.map((item) => item.id)));
+  const retired = catalog.retired || {};
+  const expect = {
+    qty_4in_wafer_can_light: "qty_writein_4in_nora_wafer",
+    qty_writein_6in_nicor_wafer: "qty_writein_5in_nora_wafer",
+    qty_pb_carlon_1_gang_old_work_box_14_cu_in_carlon_1g_ow_14cu: "qty_single_gang_cut_in_box",
+    qty_pb_carlon_1_gang_old_work_box_20_cu_in_carlon_1g_ow_20cu: "qty_single_gang_cut_in_box",
+    qty_pb_halo_5_ic_airtight_remodel_housing_halo_e5ricat: "qty_5in_halo_cut_in_remodel_can"
+  };
+  for (const [oldId, newId] of Object.entries(expect)) {
+    assert.equal(retired[oldId], newId, oldId);
+    assert.equal(ids.has(oldId), false, oldId + " is off the menu");
+    assert.equal(ids.has(newId), true, newId + " is on the menu");
+  }
+  const items = catalog.menus.flatMap((menu) => menu.items);
+  assert.equal(items.find((item) => item.id === "qty_single_gang_cut_in_box").model, "P&S S118W");
+  assert.equal(items.find((item) => item.id === "qty_pb_1_gang_metal_old_work_box_p_s_m118w").pn, "20357");
+  assert.equal(items.find((item) => item.id === "qty_5in_halo_cut_in_remodel_can").pn, "11345");
+  assert.equal(items.some((item) => /nicor|E5RICAT|carlon 1g ow/i.test(item.name + " " + item.model)), false);
+  assert.equal(items.find((item) => item.id === "qty_writein_5in_nora_wafer").name, "6in Nora Wafer");
+  assert.match(html, /remapRetiredQty\(L\.qty/);
 });

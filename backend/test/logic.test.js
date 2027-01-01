@@ -2105,3 +2105,109 @@ test("a request body that did not parse is a 400, never a fake sign-out", () => 
   const unknown = logic.handleRequest({ method: "POST", path: "/api/jobs/detail", token: "nobody-0000000000000000", body: {} }, deps);
   assert.equal(unknown.status, 401);
 });
+
+
+test("owner PTO log: Joe logs his own days, no approval or calendar, and Jarred can never see or touch them", () => {
+  const jarred = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456", { startDate: "2025-10-27", allowanceHours: 120, holidayHours: 56 });
+  const joeAdded = logic.addEmployeeRecord(jarred.directory, "Joe", "joe-token-123456789");
+  const owner = logic.assignEmployeeRole(joeAdded.directory, "Joe", "owner");
+  assert.equal(owner.ok, true);
+  const data = { rows: [{ requestId: "pto_j1", employeeId: jarred.employee.employeeId, employeeName: "Jarred", date: "2027-01-11", hours: 8, status: "pending", kind: "vacation", groupId: "" }], events: [], mail: [] };
+  const deps = {
+    employees: () => owner.directory,
+    today: () => "2027-01-01",
+    listPto: () => data.rows,
+    savePto: (rows) => { data.rows = rows; },
+    createPtoEvent: (spec) => { data.events.push(spec); return "evt"; },
+    deletePtoEvent: () => {},
+    notifyOwner: (notice) => { data.mail.push(notice); }
+  };
+  const logged = logic.handleRequest({ method: "POST", path: "/api/pto/log", token: "joe-token-123456789", body: { startDate: "2026-12-24", endDate: "2026-12-28" } }, deps);
+  assert.equal(logged.status, 200);
+  assert.equal(logged.added, 3, "Thu, Fri, Mon (weekend skipped)");
+  assert.equal(data.events.length, 0);
+  assert.equal(data.mail.length, 0);
+  const again = logic.handleRequest({ method: "POST", path: "/api/pto/log", token: "joe-token-123456789", body: { date: "2026-12-24", hours: 4 } }, deps);
+  assert.equal(again.added, 0);
+  assert.deepEqual(Array.from(again.skipped), ["2026-12-24"]);
+  logic.handleRequest({ method: "POST", path: "/api/pto/log", token: "joe-token-123456789", body: { date: "2027-01-02", hours: 4, skipWeekends: false } }, deps);
+  const joe = logic.handleRequest({ method: "POST", path: "/api/pto", token: "joe-token-123456789", body: {} }, deps);
+  assert.equal(joe.canApprove, true);
+  assert.equal(joe.ownLog.days.length, 4);
+  assert.equal(joe.ownLog.calendarYear.label, "Calendar year 2027");
+  assert.equal(joe.ownLog.calendarYear.hours, 4);
+  assert.equal(joe.ownLog.calendarYear.days, 0.5);
+  assert.equal(joe.ownLog.ptoYear.start, "2026-10-27");
+  assert.equal(joe.ownLog.ptoYear.hours, 28);
+  assert.equal(joe.ownLog.ptoYear.days, 3.5);
+  assert.equal(joe.requests.some((row) => row.status === "logged"), false, "owner log rows stay out of the request list");
+  assert.equal(joe.pending.length, 1, "Jarred's pending request still shows for approval");
+  assert.equal(JSON.stringify(joe.roster).includes("logged"), false);
+  const jarredView = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  const seen = JSON.stringify(jarredView);
+  assert.equal(seen.includes("own_"), false);
+  assert.equal(seen.includes("2026-12-24"), false);
+  assert.equal(jarredView.ownLog, undefined);
+  assert.equal(jarredView.roster, undefined);
+  assert.equal(jarredView.balance.usedHours, 0, "Joe's days never count against Jarred");
+  const jarredLog = logic.handleRequest({ method: "POST", path: "/api/pto/log", token: "jarred-token-123456", body: { date: "2027-01-05" } }, deps);
+  assert.equal(jarredLog.status, 403);
+  const someId = joe.ownLog.days[0].requestId;
+  const jarredUnlog = logic.handleRequest({ method: "POST", path: "/api/pto/unlog", token: "jarred-token-123456", body: { requestId: someId } }, deps);
+  assert.equal(jarredUnlog.status, 403);
+  const jarredCancel = logic.handleRequest({ method: "POST", path: "/api/pto/cancel", token: "jarred-token-123456", body: { requestId: someId } }, deps);
+  assert.notEqual(jarredCancel.status, 202);
+  assert.equal(data.rows.filter((row) => row.status === "logged").length, 4);
+  // Admins approve crew PTO but are not the owner: no owner log for them either.
+  const admin = logic.assignEmployeeRole(owner.directory, "Jarred", "admin");
+  deps.employees = () => admin.directory;
+  const adminView = logic.handleRequest({ method: "POST", path: "/api/pto", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(JSON.stringify(adminView).includes("own_"), false);
+  assert.equal(adminView.ownLog, undefined);
+  deps.employees = () => owner.directory;
+  // Approving Jarred keeps Joe's rows.
+  const approved = logic.handleRequest({ method: "POST", path: "/api/pto/approve", token: "joe-token-123456789", body: { requestId: "pto_j1" } }, deps);
+  assert.equal(approved.acknowledged, true);
+  assert.equal(data.rows.filter((row) => row.status === "logged").length, 4);
+  const removed = logic.handleRequest({ method: "POST", path: "/api/pto/unlog", token: "joe-token-123456789", body: { requestId: someId } }, deps);
+  assert.equal(removed.status, 200);
+  assert.equal(removed.ownLog.days.length, 3);
+  assert.equal(logic.sundayPtoLines(owner.directory, data.rows, "2027-01-03").includes("own_"), false);
+});
+
+test("timecard job addresses: one day split across addresses, saved apart from the Timecards rows", () => {
+  const added = logic.addEmployeeRecord([], "Jarred", "jarred-token-123456");
+  const deps = memoryDeps({ employees: added.directory });
+  deps.data.dayJobs = [];
+  deps.listDayJobs = () => deps.data.dayJobs;
+  deps.saveDayJobs = (employeeId, dutyDate, rows) => {
+    deps.data.dayJobs = deps.data.dayJobs.filter((row) => !(row.employeeId === employeeId && row.dutyDate === dutyDate)).concat(rows);
+  };
+  const saved = logic.handleRequest({ method: "POST", path: "/api/timecards/day-jobs", token: "jarred-token-123456", body: {
+    dutyDate: "2027-01-04", dayJobs: [{ address: "  11879 Beaverton Dr,  Bridgeton, MO 63044 ", hours: 5 }, { address: "Mrs. Smith's garage (free text)", hours: "3.5" }, { address: "", hours: "" }]
+  } }, deps);
+  assert.equal(saved.status, 202);
+  assert.equal(saved.saved, 2);
+  assert.equal(saved.totalHours, 8.5);
+  assert.equal(deps.data.dayJobs[0].address, "11879 Beaverton Dr, Bridgeton, MO 63044");
+  assert.equal(deps.data.timecards.length, 0, "the Timecards tab is untouched");
+  const replaced = logic.handleRequest({ method: "POST", path: "/api/timecards/day-jobs", token: "jarred-token-123456", body: { dutyDate: "2027-01-04", dayJobs: [{ address: "414 Doral Dr", hours: 8 }] } }, deps);
+  assert.equal(replaced.saved, 1);
+  assert.equal(deps.data.dayJobs.length, 1);
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/timecards/day-jobs", token: "jarred-token-123456", body: { dutyDate: "2027-01-04", dayJobs: [{ address: "", hours: 3 }] } }, deps).error, "address-required");
+  assert.equal(logic.handleRequest({ method: "POST", path: "/api/timecards/day-jobs", token: "jarred-token-123456", body: { dutyDate: "2027-01-04", dayJobs: [{ address: "a", hours: 20 }, { address: "b", hours: 5 }] } }, deps).error, "hours-over-24");
+  const listed = logic.handleRequest({ method: "POST", path: "/api/timecards", token: "jarred-token-123456", body: {} }, deps);
+  assert.equal(listed.dayJobs.length, 1);
+  assert.equal(listed.dayJobs[0].hours, 8);
+  // Confirm still works with no dayJobs (older phones), and with them.
+  const oldPhone = logic.handleRequest({ method: "POST", path: "/api/timecards/confirm", token: "jarred-token-123456", body: { dutyDate: "2027-01-05", entries: [] } }, deps);
+  assert.equal(oldPhone.acknowledged, true);
+  assert.equal(oldPhone.dayJobsSaved, 0);
+  const withJobs = logic.handleRequest({ method: "POST", path: "/api/timecards/confirm", token: "jarred-token-123456", body: { dutyDate: "2027-01-05", entries: [], dayJobs: [{ address: "414 Doral Dr", hours: 2 }, { address: "1588 Adgers Wharf Dr", hours: 6 }] } }, deps);
+  assert.equal(withJobs.dayJobsSaved, 2);
+  const packets = logic.weeklyPackets([], { weekStart: "2027-01-04", weekEnd: "2027-01-09" }, deps.data.dayJobs);
+  const jobFile = packets.files.find((file) => /^job-hours-/.test(file.name));
+  assert.ok(jobFile);
+  assert.match(jobFile.csv, /1588 Adgers Wharf Dr,[^,]*,6,/);
+});
+

@@ -1,5 +1,5 @@
 {
-  "version": "20261231",
+  "version": "20270101",
   "generatedAt": "2026-12-30T22:30:00.000Z",
   "source": "Price Book",
   "menus": [
@@ -280,24 +280,6 @@
           "source": "mapped"
         },
         {
-          "id": "qty_4in_wafer_can_light",
-          "name": "4in Wafer Can Light",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Cans & Wafers",
-          "model": "Halo HLB4LSFS5",
-          "pn": "10272",
-          "pns": [
-            "10272"
-          ],
-          "aliases": [
-            "4in Wafer Can Light",
-            "Halo 4\" LED surface/recessed downlight, 5CCT selectable"
-          ],
-          "source": "mapped"
-        },
-        {
           "id": "qty_6in_wafer_can_light",
           "name": "6in Wafer Can Light",
           "unit": "ea",
@@ -334,7 +316,7 @@
         },
         {
           "id": "qty_writein_5in_nora_wafer",
-          "name": "5in Nora Wafer",
+          "name": "6in Nora Wafer",
           "unit": "ea",
           "step": 1,
           "note": "",
@@ -343,24 +325,9 @@
           "pn": "",
           "pns": [],
           "aliases": [
-            "5in Nora Wafer",
-            "5 in Nora wafer"
-          ],
-          "source": "write-in"
-        },
-        {
-          "id": "qty_writein_6in_nicor_wafer",
-          "name": "6in Nicor Wafer",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "Cans & Wafers",
-          "model": "",
-          "pn": "",
-          "pns": [],
-          "aliases": [
-            "6in Nicor Wafer",
-            "6 in Nicor wafer"
+            "6in Nora Wafer",
+            "6 in Nora wafer",
+            "Nora 6 inch wafer"
           ],
           "source": "write-in"
         },
@@ -638,44 +605,6 @@
           "source": "price-book"
         },
         {
-          "id": "qty_pb_carlon_1_gang_old_work_box_14_cu_in_carlon_1g_ow_14cu",
-          "name": "1-Gang Cut-In Box, Carlon 14 cu in",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "More Rough-In Boxes & Cans",
-          "model": "CARLON 1G OW 14CU",
-          "pn": "HD-034481100157",
-          "pns": [
-            "HD-034481100157"
-          ],
-          "aliases": [
-            "1-Gang Cut-In Box, Carlon 14 cu in",
-            "Carlon 1-gang old-work box, 14 cu in",
-            "Plastic Boxes"
-          ],
-          "source": "price-book"
-        },
-        {
-          "id": "qty_pb_carlon_1_gang_old_work_box_20_cu_in_carlon_1g_ow_20cu",
-          "name": "1-Gang Cut-In Box, Carlon 20 cu in",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "More Rough-In Boxes & Cans",
-          "model": "CARLON 1G OW 20CU",
-          "pn": "HD-034481124030",
-          "pns": [
-            "HD-034481124030"
-          ],
-          "aliases": [
-            "1-Gang Cut-In Box, Carlon 20 cu in",
-            "Carlon 1-gang old-work box, 20 cu in",
-            "Plastic Boxes"
-          ],
-          "source": "price-book"
-        },
-        {
           "id": "qty_pb_plastic_4_old_work_box_carlon",
           "name": "Round Cut-In Box, Carlon",
           "unit": "ea",
@@ -710,25 +639,6 @@
             "Round Cut-In Box, P&S",
             "plastic 4\" old-work cut-in box",
             "Plastic Boxes"
-          ],
-          "source": "price-book"
-        },
-        {
-          "id": "qty_pb_halo_5_ic_airtight_remodel_housing_halo_e5ricat",
-          "name": "5in Halo Remodel Housing (E5RICAT)",
-          "unit": "ea",
-          "step": 1,
-          "note": "",
-          "group": "More Rough-In Boxes & Cans",
-          "model": "Halo E5RICAT",
-          "pn": "11695",
-          "pns": [
-            "11695"
-          ],
-          "aliases": [
-            "5in Halo Remodel Housing (E5RICAT)",
-            "Halo 5\" IC airtight remodel housing",
-            "Can & Recessed Lighting"
           ],
           "source": "price-book"
         },
@@ -812,7 +722,7 @@
           ],
           "aliases": [
             "Slider Remodel Box (Allied)",
-            "slider / adjustable remodel box \u00b7 ALLIED",
+            "slider / adjustable remodel box · ALLIED",
             "slider / adjustable remodel box",
             "Plastic Boxes"
           ],
@@ -832,7 +742,7 @@
           ],
           "aliases": [
             "Slider Remodel Box (Allied SB2)",
-            "slider / adjustable remodel box \u00b7 ALLIED SB2",
+            "slider / adjustable remodel box · ALLIED SB2",
             "slider / adjustable remodel box",
             "Plastic Boxes"
           ],
@@ -1290,7 +1200,7 @@
           ],
           "aliases": [
             "4/0 SER Aluminum",
-            "4/0-4/0-4/0-2/0 SER aluminum \u00b7 SER 4/0-3 w/grd Al",
+            "4/0-4/0-4/0-2/0 SER aluminum · SER 4/0-3 w/grd Al",
             "4/0-4/0-4/0-2/0 SER aluminum",
             "Wire & Cable"
           ],
@@ -1310,7 +1220,7 @@
           ],
           "aliases": [
             "4/0 SER Aluminum (round)",
-            "4/0-4/0-4/0-2/0 SER aluminum \u00b7 SER 4/0-3 w/grd Al rnd",
+            "4/0-4/0-4/0-2/0 SER aluminum · SER 4/0-3 w/grd Al rnd",
             "4/0-4/0-4/0-2/0 SER aluminum",
             "Wire & Cable"
           ],
@@ -1744,7 +1654,7 @@
           ],
           "aliases": [
             "4\" Square Blank Cover (108A)",
-            "4\" square blank cover \u00b7 108a",
+            "4\" square blank cover · 108a",
             "4\" square blank cover",
             "Metal Boxes"
           ],
@@ -1764,7 +1674,7 @@
           ],
           "aliases": [
             "4\" Square Blank Cover (P&S)",
-            "4\" square blank cover \u00b7 P&S 4SBC",
+            "4\" square blank cover · P&S 4SBC",
             "4\" square blank cover",
             "Metal Boxes"
           ],
@@ -1784,7 +1694,7 @@
           ],
           "aliases": [
             "4\" Square Blank Cover (Steel City)",
-            "4\" square blank cover \u00b7 STL-CTY 52C17-25",
+            "4\" square blank cover · STL-CTY 52C17-25",
             "4\" square blank cover",
             "Metal Boxes"
           ],
@@ -1840,7 +1750,7 @@
           ],
           "aliases": [
             "4\" Sq Raised GFCI Cover (58016)",
-            "raised single GFCI device cover (4\" sq) \u00b7 STL-CTY 58016",
+            "raised single GFCI device cover (4\" sq) · STL-CTY 58016",
             "raised single GFCI device cover (4\" sq)",
             "Metal Boxes"
           ],
@@ -1860,7 +1770,7 @@
           ],
           "aliases": [
             "4\" Sq Raised GFCI Cover (RS16CC)",
-            "raised single GFCI device cover (4\" sq) \u00b7 STL-CTY RS16CC",
+            "raised single GFCI device cover (4\" sq) · STL-CTY RS16CC",
             "raised single GFCI device cover (4\" sq)",
             "Metal Boxes"
           ],
@@ -2102,7 +2012,7 @@
           ],
           "aliases": [
             "Siding Mounting Block (8141F)",
-            "siding mounting block / NM box \u00b7 ARL 8141F",
+            "siding mounting block / NM box · ARL 8141F",
             "siding mounting block / NM box",
             "Wire & Cable"
           ],
@@ -2122,7 +2032,7 @@
           ],
           "aliases": [
             "Siding Mounting Block (FS8141)",
-            "siding mounting block / NM box \u00b7 ARL FS8141",
+            "siding mounting block / NM box · ARL FS8141",
             "siding mounting block / NM box",
             "Wire & Cable"
           ],
@@ -2160,7 +2070,7 @@
           ],
           "aliases": [
             "1-Gang WP Blank Cover (WPB1)",
-            "weatherproof blank cover \u00b7 P&S WPB1",
+            "weatherproof blank cover · P&S WPB1",
             "weatherproof blank cover",
             "Weatherproof Boxes & Covers"
           ],
@@ -2180,7 +2090,7 @@
           ],
           "aliases": [
             "2-Gang WP Blank Cover (WPB2)",
-            "weatherproof blank cover \u00b7 P&S WPB2",
+            "weatherproof blank cover · P&S WPB2",
             "weatherproof blank cover",
             "Weatherproof Boxes & Covers"
           ],
@@ -2377,7 +2287,7 @@
           ],
           "aliases": [
             "Steel City 4\" Pancake Box (56111)",
-            "Steel City 4\" pancake box \u00b7 STL-CTY 56111",
+            "Steel City 4\" pancake box · STL-CTY 56111",
             "Steel City 4\" pancake box",
             "Metal Boxes"
           ],
@@ -2397,7 +2307,7 @@
           ],
           "aliases": [
             "Steel City 4\" Pancake Box (56111-CFB)",
-            "Steel City 4\" pancake box \u00b7 STL-CTY 56111-CFB",
+            "Steel City 4\" pancake box · STL-CTY 56111-CFB",
             "Steel City 4\" pancake box",
             "Metal Boxes"
           ],
@@ -3460,7 +3370,7 @@
           ],
           "aliases": [
             "PVC End Cap (CAP)",
-            "PVC conduit end cap \u00b7 PVC CAP",
+            "PVC conduit end cap · PVC CAP",
             "PVC conduit end cap",
             "Conduit"
           ],
@@ -3480,7 +3390,7 @@
           ],
           "aliases": [
             "PVC End Cap (CAP2)",
-            "PVC conduit end cap \u00b7 PVC CAP2",
+            "PVC conduit end cap · PVC CAP2",
             "PVC conduit end cap",
             "Conduit"
           ],
@@ -4104,7 +4014,7 @@
           ],
           "aliases": [
             "Squeeze Box Connector (412-DC2)",
-            "squeeze / box connector \u00b7 BRDGPORT 412-DC2",
+            "squeeze / box connector · BRDGPORT 412-DC2",
             "squeeze / box connector",
             "Conduit Fittings"
           ],
@@ -4124,7 +4034,7 @@
           ],
           "aliases": [
             "Squeeze Box Connector (601-DC2)",
-            "squeeze / box connector \u00b7 BRDGPORT 601-DC2",
+            "squeeze / box connector · BRDGPORT 601-DC2",
             "squeeze / box connector",
             "Conduit Fittings"
           ],
@@ -4196,7 +4106,7 @@
           "pns": [],
           "aliases": [
             "2in Rigid Conduit (Echo)",
-            "2\" galvanized rigid steel conduit \u2013 Echo Electric",
+            "2\" galvanized rigid steel conduit – Echo Electric",
             "Conduit"
           ],
           "source": "price-book"
@@ -4233,7 +4143,7 @@
           ],
           "aliases": [
             "3/4in Rigid LB (A)",
-            "3/4 in rigid LB conduit body \u00b7 RIGID LB 3/4 A",
+            "3/4 in rigid LB conduit body · RIGID LB 3/4 A",
             "3/4 in rigid LB conduit body",
             "Conduit Fittings"
           ],
@@ -4253,7 +4163,7 @@
           ],
           "aliases": [
             "3/4in Rigid LB (B)",
-            "3/4 in rigid LB conduit body \u00b7 RIGID LB 3/4 B",
+            "3/4 in rigid LB conduit body · RIGID LB 3/4 B",
             "3/4 in rigid LB conduit body",
             "Conduit Fittings"
           ],
@@ -6567,7 +6477,7 @@
           ],
           "aliases": [
             "Milbank 200A Meter Socket (U6281)",
-            "Milbank 200A meter socket \u00b7 MILB U6281-XL-200-5T9-AMS",
+            "Milbank 200A meter socket · MILB U6281-XL-200-5T9-AMS",
             "Milbank 200A meter socket",
             "Meter Sockets & Hubs"
           ],
@@ -6587,7 +6497,7 @@
           ],
           "aliases": [
             "Milbank 200A Meter Socket (U9551)",
-            "Milbank 200A meter socket \u00b7 MILB U9551-RXL-QG-5T9-AMS",
+            "Milbank 200A meter socket · MILB U9551-RXL-QG-5T9-AMS",
             "Milbank 200A meter socket",
             "Meter Sockets & Hubs"
           ],
@@ -6714,7 +6624,7 @@
           ],
           "aliases": [
             "SEU Connector (674-DC2)",
-            "SEU service-entrance connector \u00b7 BRDGPORT 674-DC2",
+            "SEU service-entrance connector · BRDGPORT 674-DC2",
             "SEU service-entrance connector",
             "Wire & Cable"
           ],
@@ -6734,7 +6644,7 @@
           ],
           "aliases": [
             "SEU Connector (676-DC2)",
-            "SEU service-entrance connector \u00b7 BRDGPORT 676-DC2",
+            "SEU service-entrance connector · BRDGPORT 676-DC2",
             "SEU service-entrance connector",
             "Wire & Cable"
           ],
@@ -6754,7 +6664,7 @@
           ],
           "aliases": [
             "SEU Connector (766-4)",
-            "SEU service-entrance connector \u00b7 BRDGPORT 766-4",
+            "SEU service-entrance connector · BRDGPORT 766-4",
             "SEU service-entrance connector",
             "Wire & Cable"
           ],
@@ -6849,7 +6759,7 @@
           ],
           "aliases": [
             "Ground Rod (W128)",
-            "ground rod \u00b7 BLKBRN W128",
+            "ground rod · BLKBRN W128",
             "ground rod",
             "Grounding"
           ],
@@ -6869,7 +6779,7 @@
           ],
           "aliases": [
             "Ground Rod (Caddy SP58)",
-            "ground rod \u00b7 CADDY SP58",
+            "ground rod · CADDY SP58",
             "ground rod",
             "Grounding"
           ],
@@ -6964,7 +6874,7 @@
           ],
           "aliases": [
             "Bonding Bar (GB5)",
-            "grounding terminal bridge / bonding bar \u00b7 ARL GB5",
+            "grounding terminal bridge / bonding bar · ARL GB5",
             "grounding terminal bridge / bonding bar",
             "Grounding"
           ],
@@ -6984,7 +6894,7 @@
           ],
           "aliases": [
             "Bonding Bar (GBS)",
-            "grounding terminal bridge / bonding bar \u00b7 ARL GBS",
+            "grounding terminal bridge / bonding bar · ARL GBS",
             "grounding terminal bridge / bonding bar",
             "Grounding"
           ],
@@ -7075,7 +6985,7 @@
           ],
           "aliases": [
             "PVC Weatherhead (Bridgeport 1256)",
-            "PVC service head / weatherhead \u00b7 BRDGPORT 1256",
+            "PVC service head / weatherhead · BRDGPORT 1256",
             "PVC service head / weatherhead",
             "Conduit Fittings"
           ],
@@ -7097,7 +7007,7 @@
           ],
           "aliases": [
             "1-1/4in PVC Weatherhead",
-            "PVC service head / weatherhead \u00b7 PVC 1-1/4",
+            "PVC service head / weatherhead · PVC 1-1/4",
             "PVC service head / weatherhead",
             "Conduit Fittings"
           ],
@@ -7391,7 +7301,7 @@
           ],
           "aliases": [
             "Insulated Multi-Tap (PBTS-2-1/0)",
-            "insulated multi-tap connector \u00b7 ILSCO PBTS-2-1/0",
+            "insulated multi-tap connector · ILSCO PBTS-2-1/0",
             "insulated multi-tap connector",
             "Wire Connectors"
           ],
@@ -7411,7 +7321,7 @@
           ],
           "aliases": [
             "Insulated Multi-Tap (PBTS-3-1/0)",
-            "insulated multi-tap connector \u00b7 ILSCO PBTS-3-1/0",
+            "insulated multi-tap connector · ILSCO PBTS-3-1/0",
             "insulated multi-tap connector",
             "Wire Connectors"
           ],
@@ -7513,7 +7423,7 @@
           ],
           "aliases": [
             "KO Plug (1691)",
-            "knockout plug \u00b7 BRDGPORT 1691",
+            "knockout plug · BRDGPORT 1691",
             "knockout plug",
             "Conduit Fittings"
           ],
@@ -7533,7 +7443,7 @@
           ],
           "aliases": [
             "KO Plug (1692)",
-            "knockout plug \u00b7 BRDGPORT 1692",
+            "knockout plug · BRDGPORT 1692",
             "knockout plug",
             "Conduit Fittings"
           ],
@@ -7553,7 +7463,7 @@
           ],
           "aliases": [
             "KO Plug (1693)",
-            "knockout plug \u00b7 BRDGPORT 1693",
+            "knockout plug · BRDGPORT 1693",
             "knockout plug",
             "Conduit Fittings"
           ],
@@ -8115,7 +8025,7 @@
           ],
           "aliases": [
             "Cable Tie (CT6)",
-            "nylon cable tie \u00b7 3M CT6NT18-C",
+            "nylon cable tie · 3M CT6NT18-C",
             "nylon cable tie",
             "Straps, Hangers & Supports"
           ],
@@ -8135,7 +8045,7 @@
           ],
           "aliases": [
             "Cable Tie (CT8)",
-            "nylon cable tie \u00b7 3M CT8BKS50-C",
+            "nylon cable tie · 3M CT8BKS50-C",
             "nylon cable tie",
             "Straps, Hangers & Supports"
           ],
@@ -8155,7 +8065,7 @@
           ],
           "aliases": [
             "Cable Tie (CT11)",
-            "nylon cable tie \u00b7 3M CT11BK50-C",
+            "nylon cable tie · 3M CT11BK50-C",
             "nylon cable tie",
             "Straps, Hangers & Supports"
           ],
@@ -8175,7 +8085,7 @@
           ],
           "aliases": [
             "Cable Tie Mount (CTB75)",
-            "nylon cable tie \u00b7 3M CTB75X75NTA-C",
+            "nylon cable tie · 3M CTB75X75NTA-C",
             "nylon cable tie",
             "Straps, Hangers & Supports"
           ],
@@ -8304,7 +8214,7 @@
           ],
           "aliases": [
             "Ship Auger Bit (36-624)",
-            "ship auger bit \u00b7 IDEAL 36-624",
+            "ship auger bit · IDEAL 36-624",
             "ship auger bit",
             "Tools"
           ],
@@ -8324,7 +8234,7 @@
           ],
           "aliases": [
             "Ship Auger Bit (36-634)",
-            "ship auger bit \u00b7 IDEAL 36-634",
+            "ship auger bit · IDEAL 36-634",
             "ship auger bit",
             "Tools"
           ],
@@ -8368,5 +8278,12 @@
         }
       ]
     }
-  ]
+  ],
+  "retired": {
+    "qty_4in_wafer_can_light": "qty_writein_4in_nora_wafer",
+    "qty_writein_6in_nicor_wafer": "qty_writein_5in_nora_wafer",
+    "qty_pb_carlon_1_gang_old_work_box_14_cu_in_carlon_1g_ow_14cu": "qty_single_gang_cut_in_box",
+    "qty_pb_carlon_1_gang_old_work_box_20_cu_in_carlon_1g_ow_20cu": "qty_single_gang_cut_in_box",
+    "qty_pb_halo_5_ic_airtight_remodel_housing_halo_e5ricat": "qty_5in_halo_cut_in_remodel_can"
+  }
 }

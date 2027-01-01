@@ -27,7 +27,8 @@ import { THUMB_BATCH, chunkIds, createPhotoViewer, dataUrl, describeRemote, phot
 import {
   acceptSuggestion, acknowledgePrivacy, applyGeofenceEvent, confirmDay, confirmDidNotWork,
   confirmJob, deletePin, editEntry, emptyState, manualStart, rejectSuggestion, reviewDay,
-  savePin, setEmployeeName, setJobDraft, setLocationOptIn, stopInterval, switchOrInsert
+  savePin, setEmployeeName, setJobDraft, setLocationOptIn, stopInterval, switchOrInsert,
+  dayJobsFor, setDayJobs, dayJobsPayload, dayJobsTotal
 } from "./timecard-model.js";
 import { formatChicagoDay, formatChicagoLabel, dutyDateOf, reportWeek, chicagoParts, elapsedMinutes, chicagoWallToUtc, weekdayOfDutyDate } from "./chicago-time.js";
 import { billableMinutes } from "./pay-rules.js";
@@ -93,6 +94,11 @@ let scheduleLoaded = false;
 let ptoMessage = "";
 let ptoPending = [];
 let ptoRoster = [];
+let ptoOwnLog = null;
+let ownPtoMessage = "";
+let ownPtoBusy = false;
+let dayJobDate = "";
+let dayJobMessage = "";
 let canApprovePto = false;
 let ptoMonth = "";
 let ptoQuiet = false;
@@ -145,7 +151,10 @@ function ensureAppChrome() {
       ".re-spin{display:inline-block;width:14px;height:14px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:re-spin .8s linear infinite;vertical-align:-2px}",
       "@keyframes re-spin{to{transform:rotate(360deg)}}",
       ".job-row.re-leaving{transition:opacity .28s ease,transform .28s ease;opacity:0;transform:translateX(24px)}",
-      ".re-row-error{color:#c62828;font-size:13px;margin:4px 0 8px;flex-basis:100%}"
+      ".re-row-error{color:#c62828;font-size:13px;margin:4px 0 8px;flex-basis:100%}",
+      ".dayjob-row{display:grid;grid-template-columns:1fr 5.2em auto;gap:6px;align-items:center;margin:6px 0}",
+      ".dayjob-row .t{margin:0}.own-pto-stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:8px 0}",
+      ".own-pto-stats div{border:1px solid rgba(128,128,128,.35);border-radius:8px;padding:8px}.own-pto-stats b{display:block;font-size:20px}"
     ].join("\n");
     document.head.appendChild(style);
   }
@@ -669,8 +678,199 @@ function clockScreen(review, week, syncLine) {
       <p class="today-total" id="today_total" data-base="${base}" data-open="${esc(openStart)}">Total today ${esc(formatHours(base))}</p>
       <p class="hint">${esc(syncLine)}</p>
     </section>
+    ${dayJobsHtml(review, base)}
     ${blocks.map((line) => '<p class="warn">' + esc(line) + "</p>").join("")}
     <button type="button" class="btn" id="tc_confirm" ${(review.canConfirm && !dayAlreadyConfirmed(review)) ? "" : "disabled"}>${dayAlreadyConfirmed(review) ? "Day confirmed" : "Confirm my day"}</button>`;
+}
+
+/** Punched hours at each job today, as a starting split. Nothing is saved until the person edits or saves it. */
+function suggestedDayJobs(review) {
+  const now = new Date();
+  const byLabel = {};
+  const order = [];
+  (review.visits || []).forEach((item) => {
+    const row = item.row;
+    if (!row || row.kind !== "work" || row.status !== "recorded") return;
+    const label = String(row.jobLabel || "").trim();
+    if (!label) return;
+    if (!(label in byLabel)) { byLabel[label] = 0; order.push(label); }
+    byLabel[label] += rowPaidMinutes(item, now);
+  });
+  return order.map((label) => ({ address: label, hours: String(Math.round((byLabel[label] / 60) * 4) / 4 || "") }));
+}
+
+function dayJobRows(review) {
+  const today = dutyDateOf(new Date());
+  const day = dayJobDate || today;
+  const saved = dayJobsFor(state, day);
+  if (saved.length) return { rows: saved, suggested: false };
+  const suggested = day === today ? suggestedDayJobs(review) : [];
+  return { rows: suggested.length ? suggested : [{ address: "", hours: "" }], suggested: suggested.length > 0 };
+}
+
+function dayJobsHtml(review, baseMinutes) {
+  const today = dutyDateOf(new Date());
+  const day = dayJobDate || today;
+  const picked = dayJobRows(review);
+  const rows = picked.rows.map((row, index) => '<div class="dayjob-row"><input class="t" list="shared_jobs" autocomplete="off" placeholder="Job address" aria-label="Job address ' + (index + 1) + '" data-dj-addr="' + index + '" value="' + esc(row.address) + '"><input class="t" type="number" inputmode="decimal" step="0.25" min="0" max="24" placeholder="Hours" aria-label="Hours at job ' + (index + 1) + '" data-dj-hours="' + index + '" value="' + esc(row.hours) + '"><button type="button" class="textlink" data-dj-remove="' + index + '">Remove</button></div>').join("");
+  const clocked = day === today ? " · Clocked today " + formatHours(baseMinutes || 0) : "";
+  return `<section class="card" id="day_jobs_card" aria-label="Job addresses for the day">
+    <h2>Job addresses</h2>
+    <p class="hint">Which jobs were worked, and hours at each. Pick a job from the list or type any address. Add a row to split the day.</p>
+    <label class="f" for="tc_dj_date">Day</label>
+    <input class="t" type="date" id="tc_dj_date" value="${esc(day)}" max="${esc(today)}">
+    ${picked.suggested ? '<p class="hint">Filled in from today\'s punches. Change anything, then save.</p>' : ""}
+    <div id="dj_rows">${rows}</div>
+    <p class="hint" id="dj_total">Split ${esc(String(dayJobsTotal(picked.rows)))} h${esc(clocked)}</p>
+    <div class="actions">
+      <button type="button" class="btn secondary" id="tc_dj_add">+ Add another address</button>
+      <button type="button" class="btn" id="tc_dj_save">Save job addresses</button>
+    </div>
+    <p class="hint" id="dj_msg" role="status">${esc(dayJobMessage)}</p>
+  </section>`;
+}
+
+function collectDayJobs() {
+  const rows = [];
+  document.querySelectorAll("[data-dj-addr]").forEach((input) => {
+    const index = input.getAttribute("data-dj-addr");
+    const hours = document.querySelector('[data-dj-hours="' + index + '"]');
+    rows.push({ address: input.value, hours: hours ? hours.value : "" });
+  });
+  return rows;
+}
+
+function keepDayJobs(rows) {
+  const day = dayJobDate || dutyDateOf(new Date());
+  const result = setDayJobs(state, day, rows);
+  if (result.ok) state = result.state;
+  const total = $("dj_total");
+  if (total) total.textContent = total.textContent.replace(/^Split [0-9.]+ h/, "Split " + dayJobsTotal(rows) + " h");
+  persist();
+}
+
+function dayJobFailText(remote) {
+  const error = remote && remote.data && remote.data.error;
+  if (error === "address-required") return "Each row with hours needs an address.";
+  if (error === "hours") return "Hours must be between 0 and 24.";
+  if (error === "hours-over-24") return "The hours add up to more than 24.";
+  if (error === "too-many-addresses") return "Twelve addresses at most for one day.";
+  if (error === "network") return "No answer from the server. Saved on this phone; try again.";
+  return error ? "Server said: " + error + ". Saved on this phone." : "The server did not confirm it. Saved on this phone.";
+}
+
+/** The day's job split rides along with Confirm my day. Only rows the person filled in are sent; none means none. */
+function confirmDayJobsBody(today) {
+  const onScreen = (dayJobDate || today) === today && document.querySelector("[data-dj-addr]") ? collectDayJobs() : dayJobsFor(state, today);
+  const payload = dayJobsPayload(onScreen).filter((row) => row.address);
+  if (!payload.length) return {};
+  const kept = setDayJobs(state, today, onScreen);
+  if (kept.ok) state = kept.state;
+  return { dayJobs: payload };
+}
+
+async function saveDayJobsNow() {
+  const day = dayJobDate || dutyDateOf(new Date());
+  const rows = collectDayJobs();
+  keepDayJobs(rows);
+  const payload = dayJobsPayload(rows);
+  if (payload.some((row) => !row.address)) { dayJobMessage = "Each row with hours needs an address."; draw(); restoreTab(); return; }
+  dayJobMessage = "Saving…";
+  const msg = $("dj_msg");
+  if (msg) msg.textContent = dayJobMessage;
+  let remote;
+  try { remote = await callBackend("/api/timecards/day-jobs", { dutyDate: day, dayJobs: payload }); }
+  catch (err) { remote = { ok: false, data: { error: "network" } }; }
+  if (remote && remote.signedOut) return;
+  dayJobMessage = remote && remote.acknowledged
+    ? "Saved " + payload.length + (payload.length === 1 ? " address" : " addresses") + " for " + day + " (" + dayJobsTotal(payload) + " h)."
+    : dayJobFailText(remote);
+  draw(); restoreTab();
+}
+
+function ownerPtoHtml() {
+  const log = ptoOwnLog;
+  if (!log) return "";
+  const cal = log.calendarYear || { hours: 0, days: 0, label: "Calendar year" };
+  const year = log.ptoYear;
+  const days = (log.days || []);
+  const list = days.length
+    ? days.slice(0, 40).map((day) => '<article class="visit"><b>' + esc(formatPtoDay(day.date) || day.date) + "</b> " + esc(String(day.hours)) + ' h <button type="button" class="textlink" data-own-unlog="' + esc(day.requestId) + '">Remove</button></article>').join("") + (days.length > 40 ? '<p class="hint">' + (days.length - 40) + " older days not shown.</p>" : "")
+    : "<p>No days logged yet.</p>";
+  return `<section class="card" id="own_pto_card"><h2>My PTO (Joe)</h2>
+    <p class="hint">Tracking only: no cap, no approval, nothing on the calendar. Only the owner login can see these days. Jarred never sees them.</p>
+    <div class="own-pto-stats">
+      <div><span>${esc(cal.label)}</span><b>${esc(String(cal.days))} days</b><span>${esc(String(cal.hours))} hours</span></div>
+      ${year ? `<div><span>${esc(year.label)}</span><b>${esc(String(year.days))} days</b><span>${esc(String(year.hours))} hours · renews Oct 27</span></div>` : ""}
+    </div>
+    <label class="f" for="own_start">First day</label>
+    <input class="t" type="date" id="own_start">
+    <label class="f" for="own_end">Last day (leave blank for one day)</label>
+    <input class="t" type="date" id="own_end">
+    <label class="f" for="own_hours">Hours each day</label>
+    <select class="t" id="own_hours">
+      <option value="8">Full day (8 hours)</option>
+      <option value="6">6 hours</option>
+      <option value="4">4 hours</option>
+      <option value="2">2 hours</option>
+    </select>
+    <label class="check"><input type="checkbox" id="own_skip_weekend" checked> Skip Sat/Sun</label>
+    <div class="actions"><button type="button" class="btn" id="own_log" ${ownPtoBusy ? "disabled" : ""}>${ownPtoBusy ? '<span class="re-spin" aria-hidden="true"></span> Saving…' : "Log as PTO"}</button></div>
+    <p class="hint" role="status">${esc(ownPtoMessage)}</p>
+    <h3>Days logged</h3>
+    ${list}
+  </section>`;
+}
+
+function ownPtoFailText(remote) {
+  const error = remote && remote.data && remote.data.error;
+  if (error === "owner-only") return "Only the owner login can log these days.";
+  if (error === "date") return "Pick the first day.";
+  if (error === "end-before-start") return "The last day is before the first day.";
+  if (error === "no-days") return "Those dates are all weekend days.";
+  if (error === "too-many-days") return "That is more than 62 days at once.";
+  if (error === "busy-try-again") return "The server was busy. Try again.";
+  if (error === "network") return "No answer from the server. Try again.";
+  return error ? "Server said: " + error + "." : "The server did not save it.";
+}
+
+async function onOwnPtoLog() {
+  if (ownPtoBusy) return;
+  const start = ($("own_start") && $("own_start").value) || "";
+  const end = ($("own_end") && $("own_end").value) || start;
+  const hours = Number(($("own_hours") && $("own_hours").value) || 8);
+  const skipWeekends = $("own_skip_weekend") ? !!$("own_skip_weekend").checked : true;
+  if (!start) { ownPtoMessage = "Pick the first day."; draw(); restoreTab(); return; }
+  ownPtoBusy = true;
+  ownPtoMessage = "";
+  draw(); restoreTab();
+  let remote;
+  try { remote = await callBackend("/api/pto/log", { startDate: start, endDate: end, hours: hours, skipWeekends: skipWeekends }); }
+  catch (err) { remote = { ok: false, data: { error: "network" } }; }
+  ownPtoBusy = false;
+  if (remote && remote.signedOut) return;
+  if (remote && remote.ok && remote.data && remote.data.ownLog) {
+    ptoOwnLog = remote.data.ownLog;
+    const added = remote.data.added || 0;
+    const skipped = (remote.data.skipped || []).length;
+    ownPtoMessage = "Logged " + added + (added === 1 ? " day" : " days") + "." + (skipped ? " " + skipped + " already logged." : "");
+  } else ownPtoMessage = ownPtoFailText(remote);
+  draw(); restoreTab();
+}
+
+async function onOwnPtoUnlog(requestId) {
+  if (!requestId || ownPtoBusy) return;
+  if (!window.confirm("Remove this PTO day from your log?")) return;
+  ownPtoBusy = true;
+  draw(); restoreTab();
+  let remote;
+  try { remote = await callBackend("/api/pto/unlog", { requestId: requestId }); }
+  catch (err) { remote = { ok: false, data: { error: "network" } }; }
+  ownPtoBusy = false;
+  if (remote && remote.signedOut) return;
+  if (remote && remote.ok && remote.data && remote.data.ownLog) { ptoOwnLog = remote.data.ownLog; ownPtoMessage = "Removed."; }
+  else ownPtoMessage = ownPtoFailText(remote);
+  draw(); restoreTab();
 }
 
 function ptoStatusWord(row) {
@@ -757,7 +957,7 @@ function ptoScreen() {
   if (plan.showWarning) {
     return `<section class="card"><h2>PTO for this year</h2><p class="warn">PTO not set up yet, ask Joe</p></section>`;
   }
-  const ownerCards = plan.showOwnerCards ? ptoApproveHtml() + ptoRosterHtml() : "";
+  const ownerCards = plan.showOwnerCards ? ptoApproveHtml() + ptoRosterHtml() + ownerPtoHtml() : "";
   if (plan.showNoAllowance) {
     return ownerCards + `<section class="card"><h2>PTO for this year</h2><p class="hint">You don't have a PTO allowance</p><p class="hint">${esc(ptoMessage)}</p></section>`;
   }
@@ -946,6 +1146,7 @@ async function syncPto() {
         canApprovePto = listed.data.canApprove === true;
         ptoPending = Array.isArray(listed.data.pending) ? listed.data.pending : [];
         ptoRoster = Array.isArray(listed.data.roster) ? listed.data.roster : [];
+        ptoOwnLog = listed.data.ownLog && typeof listed.data.ownLog === "object" ? listed.data.ownLog : null;
         paintPtoBadge();
         if (Array.isArray(listed.data.requests)) state.ptoRequests = mergePtoRequests(state.ptoRequests, listed.data.requests);
       }
@@ -1207,6 +1408,25 @@ function drawUnsafe() {
     tracking = await geofenceCapabilities();
     draw(); restoreTab();
   });
+  root.querySelectorAll("[data-dj-addr],[data-dj-hours]").forEach((input) => input.addEventListener("input", () => keepDayJobs(collectDayJobs())));
+  root.querySelectorAll("[data-dj-remove]").forEach((button) => button.addEventListener("click", () => {
+    const rows = collectDayJobs();
+    rows.splice(Number(button.getAttribute("data-dj-remove")), 1);
+    keepDayJobs(rows);
+    draw(); restoreTab();
+  }));
+  if ($("tc_dj_add")) $("tc_dj_add").addEventListener("click", () => {
+    const rows = collectDayJobs();
+    rows.push({ address: "", hours: "" });
+    keepDayJobs(rows);
+    draw(); restoreTab();
+  });
+  if ($("tc_dj_save")) $("tc_dj_save").addEventListener("click", () => saveDayJobsNow());
+  if ($("tc_dj_date")) $("tc_dj_date").addEventListener("change", () => {
+    dayJobDate = $("tc_dj_date").value || "";
+    dayJobMessage = "";
+    draw(); restoreTab();
+  });
   $on("tc_confirm").addEventListener("click", async () => {
     const result = confirmDay(state, today, new Date());
     timeMessage = result.ok ? "Your day is confirmed. It is still only saved on this phone." : "Review the list before confirming.";
@@ -1216,7 +1436,8 @@ function drawUnsafe() {
         const remote = await callBackend("/api/timecards/confirm", {
           dutyDate: today,
           confirmedAt: new Date().toISOString(),
-          entries: buildEmployeeExport(state).entries.concat(buildEmployeeExport(state).outsidePayWeek || []).filter((row) => row.dutyDate === today && row.confirmationState === "confirmed" && !row.superseded)
+          entries: buildEmployeeExport(state).entries.concat(buildEmployeeExport(state).outsidePayWeek || []).filter((row) => row.dutyDate === today && row.confirmationState === "confirmed" && !row.superseded),
+          ...confirmDayJobsBody(today)
         });
         if (remote.signedOut) timeMessage = signedOutMessage;
         else timeMessage = remote.acknowledged
@@ -1317,6 +1538,8 @@ function drawUnsafe() {
   root.querySelectorAll("[data-pto-cancel]").forEach((button) => button.addEventListener("click", () => onPtoCancel(button.getAttribute("data-pto-cancel"))));
   root.querySelectorAll("[data-pto-approve]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-approve"), "approve")));
   root.querySelectorAll("[data-pto-deny]").forEach((button) => button.addEventListener("click", () => onPtoDecision(button.getAttribute("data-pto-deny"), "deny")));
+  if ($("own_log")) $("own_log").addEventListener("click", () => onOwnPtoLog());
+  root.querySelectorAll("[data-own-unlog]").forEach((button) => button.addEventListener("click", () => onOwnPtoUnlog(button.getAttribute("data-own-unlog"))));
   $on("ph_upload").addEventListener("click", async () => {
     if (!photosConnected) await refreshServerHealth();
     const transport = photoTransport();

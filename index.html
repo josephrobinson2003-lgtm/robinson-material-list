@@ -924,7 +924,7 @@ var PDF_TITLE = "Robinson Electrical \u2013 Job Material List";
 var NAME_KEY = "re_employee_name";
 var STORE_KEY = "re_saved_lists";
 var NOTICE_KEY = "re_autosave_notice_v1";
-var APP_VERSION = "20270101e";
+var APP_VERSION = "20270101f";
 var OTHER_ROWS = 8;
 var MAX_LISTS = 3;
 var $ = function(id){ return document.getElementById(id); };
@@ -943,6 +943,18 @@ function ea(id, name){ return item(id, name, "ea", 1); }
 /* Catalog is loaded from catalog.json so the Price Book can refresh without rewriting this page. */
 var CATS = [];
 var CATALOG_META = {version:""};
+/* Old item ids that were removed from the menu, mapped to the item that replaced them, so saved lists still resolve. */
+var CATALOG_RETIRED = {};
+function remapRetiredQty(qty){
+  var out = {};
+  Object.keys(qty || {}).forEach(function(id){
+    var to = CATALOG_RETIRED[id] || id;
+    var q = num(qty[id]);
+    if (!q) return;
+    out[to] = fmtQty(num(out[to]) + q);
+  });
+  return out;
+}
 
 function el(tag, attrs, html){ var e=document.createElement(tag); if(attrs) for(var k in attrs) e.setAttribute(k, attrs[k]); if(html!=null) e.innerHTML=html; return e; }
 function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
@@ -1004,6 +1016,7 @@ function lineName(it){
 function applyCatalog(data){
   CATS = [];
   CATALOG_META = {version: (data && data.version) || ""};
+  CATALOG_RETIRED = (data && data.retired && typeof data.retired === "object") ? data.retired : {};
   ((data && data.menus) || []).forEach(function(menu){
     var items = (menu.items || []).map(function(it){
       return {
@@ -1499,7 +1512,7 @@ function applyList(L){
     return {id:p.id, name:p.name || "photo", type:p.type || ""};
   });
   renderThumbs();
-  var qty = L.qty || {};
+  var qty = remapRetiredQty(L.qty || {});
   CATS.forEach(function(c, ci){
     var any = false;
     c.items.forEach(function(it){

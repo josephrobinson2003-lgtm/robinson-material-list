@@ -15,6 +15,7 @@ function ensureSpreadsheet_() {
   ensureTab_(book, "Pto", PTO_HEADERS);
   ensureTab_(book, "Jobs", JOB_HEADERS);
   ensureTab_(book, "Tracker", TRACKER_HEADERS);
+  ensureTab_(book, "DayJobs", DAY_JOB_HEADERS);
   return book.getId();
 }
 
@@ -180,4 +181,23 @@ function readEmployees_() {
 function writeEmployees_(directory) {
   var stored = (directory || []).map(persistableEmployee);
   scriptProperties_().setProperty("EMPLOYEE_DIRECTORY", JSON.stringify(stored));
+}
+
+/** Replace one person's job-address rows for one day. Other people and other days stay as they were. */
+function replaceDayJobs_(employeeId, dutyDate, rows) {
+  var day = String(dutyDate || "").slice(0, 10);
+  var kept = readSheet_("DayJobs", DAY_JOB_HEADERS).filter(function (row) {
+    var rowDay = row.dutyDate instanceof Date ? Utilities.formatDate(row.dutyDate, "America/Chicago", "yyyy-MM-dd") : String(row.dutyDate || "").slice(0, 10);
+    return !(row.employeeId === employeeId && rowDay === day);
+  });
+  // Plain text dates, set before the write so the sheet never turns them into Date cells.
+  var sheet = openTab_("DayJobs", DAY_JOB_HEADERS);
+  sheet.getRange(1, 3, Math.max(sheet.getMaxRows(), 1), 1).setNumberFormat("@");
+  kept = kept.map(function (row) {
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    if (copy.dutyDate instanceof Date) copy.dutyDate = Utilities.formatDate(copy.dutyDate, "America/Chicago", "yyyy-MM-dd");
+    return copy;
+  });
+  saveRows_("DayJobs", DAY_JOB_HEADERS, kept.concat(rows || []));
 }

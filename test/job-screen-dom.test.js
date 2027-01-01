@@ -363,7 +363,7 @@ maybe("File away from the job page drops the saved screen and returns to the lis
   assert.ok(!card || card.offsetParent === null || !card.textContent.trim() || !w.document.querySelector('[data-file-job="job_rush"]'), "back on the list");
   assert.equal(w.document.querySelector('[data-file-job="job_rush"]'), null, "the filed job left the active list");
   assert.ok(w.document.querySelector('[data-restore-job="job_rush"]'), "it now sits under Filed with Restore");
-  assert.match(w.document.getElementById("app_version_tag").textContent, /^v1\.10\.25$/);
+  assert.match(w.document.getElementById("app_version_tag").textContent, /^v1\.10\.26$/);
 });
 
 maybe("opening a contractor loads its jobs in the background, 3 at a time, skipping fresh ones", async () => {
@@ -1175,5 +1175,77 @@ maybe("a dropped connection offers Try again, and the second try shows the tasks
   await settle();
   assert.equal(w.document.querySelectorAll("li.proposal-task").length, 3);
   assert.equal(tries, 2);
+});
+
+
+
+maybe("Joe's PTO screen shows his own PTO log, and logging a day sends it to the owner-only route", async () => {
+  const ownLog = { dayHours: 8, days: [{ requestId: "own_1", date: "2026-12-24", hours: 8 }], calendarYear: { label: "Calendar year 2027", hours: 0, days: 0 }, ptoYear: { label: "PTO year 2026-10-27 to 2027-10-26", start: "2026-10-27", end: "2027-10-27", hours: 8, days: 1 } };
+  let current = null;
+  const after = Object.assign({}, ownLog, { days: [{ requestId: "own_2", date: "2027-01-04", hours: 8 }].concat(ownLog.days), calendarYear: { label: "Calendar year 2027", hours: 8, days: 1 } });
+  current = ownLog;
+  const { w, bodies, calls, errors } = await boot(baseRoutes({
+    "/api/pto": () => ({ status: 200, ok: true, canApprove: true, policy: { configured: false }, requests: [], pending: [], roster: [], ownLog: current }),
+    "/api/pto/log": () => { current = after; return { status: 200, ok: true, added: 1, skipped: [], ownLog: after }; }
+  }));
+  // The tabs bind on DOMContentLoaded, which fired before this test loaded the app.
+  w.dispatchEvent(new w.Event("DOMContentLoaded"));
+  await settle();
+  w.document.querySelector('[data-tab="pto"]').click();
+  await settle();
+  const card = w.document.getElementById("own_pto_card");
+  if (!card) console.log("PTODEBUG", w.document.getElementById("pto_panel").hidden, w.document.getElementById("section_label") && w.document.getElementById("section_label").textContent, JSON.stringify(calls), JSON.stringify(errors), (w.document.getElementById("pto_panel") || w.document.body).textContent.replace(/\s+/g, " ").slice(0, 600));
+  assert.ok(card, "owner sees My PTO");
+  assert.match(card.textContent, /Calendar year 2027/);
+  assert.match(card.textContent, /PTO year 2026-10-27/);
+  w.document.getElementById("own_start").value = "2027-01-04";
+  w.document.getElementById("own_log").click();
+  await settle();
+  const sent = bodies.find((body) => body.path === "/api/pto/log");
+  assert.ok(sent, "sent to /api/pto/log");
+  assert.equal(sent.startDate || (sent.body && sent.body.startDate), "2027-01-04");
+  assert.match(w.document.getElementById("own_pto_card").textContent, /Logged 1 day/);
+  assert.match(w.document.getElementById("own_pto_card").textContent, /Calendar year 2027\s*1 days/);
+});
+
+maybe("a crew phone never renders an owner PTO card", async () => {
+  const { w } = await boot(baseRoutes({
+    "/api/pto": () => ({ status: 200, ok: true, canApprove: false, policy: { configured: true, allowanceHours: 120, holidayHours: 56, renewalDate: "2025-10-27" }, requests: [], balance: {} })
+  }));
+  // The tabs bind on DOMContentLoaded, which fired before this test loaded the app.
+  w.dispatchEvent(new w.Event("DOMContentLoaded"));
+  await settle();
+  w.document.querySelector('[data-tab="pto"]').click();
+  await settle();
+  assert.equal(w.document.getElementById("own_pto_card"), null);
+});
+
+maybe("the time card takes job addresses for the day and splits hours across them", async () => {
+  const { w, bodies } = await boot(baseRoutes({
+    "/api/timecards/day-jobs": (body) => ({ status: 202, acknowledged: true, saved: 2 })
+  }));
+  const tab = w.document.querySelector('[data-tab="timecards"]');
+  if (tab) tab.click();
+  await settle();
+  assert.ok(w.document.getElementById("day_jobs_card"), "job address card is on the time card");
+  assert.equal(w.document.querySelector('[data-dj-addr="0"]').getAttribute("list"), "shared_jobs", "autocomplete from the job list");
+  w.document.querySelector('[data-dj-addr="0"]').value = "1201 Rushmore, Sikeston, MO 63801";
+  w.document.querySelector('[data-dj-hours="0"]').value = "5";
+  w.document.querySelector('[data-dj-addr="0"]').dispatchEvent(new w.Event("input"));
+  w.document.getElementById("tc_dj_add").click();
+  await settle(20);
+  w.document.querySelector('[data-dj-addr="1"]').value = "Back yard shed, typed in";
+  w.document.querySelector('[data-dj-hours="1"]').value = "3";
+  w.document.querySelector('[data-dj-hours="1"]').dispatchEvent(new w.Event("input"));
+  assert.match(w.document.getElementById("dj_total").textContent, /^Split 8 h/);
+  w.document.getElementById("tc_dj_save").click();
+  await settle();
+  const sent = bodies.find((body) => body.path === "/api/timecards/day-jobs");
+  assert.ok(sent);
+  const rows = sent.dayJobs || (sent.body && sent.body.dayJobs);
+  assert.equal(rows.length, 2);
+  assert.equal(rows[1].address, "Back yard shed, typed in");
+  assert.equal(rows[1].hours, 3);
+  assert.match(w.document.getElementById("dj_msg").textContent, /Saved 2 addresses/);
 });
 

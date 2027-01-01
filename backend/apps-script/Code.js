@@ -165,6 +165,8 @@ function liveDeps() {
     employees: function () { return readEmployees_(); },
     listTimecards: function () { return readSheet_("Timecards", TIMECARD_HEADERS); },
     saveTimecards: function (employeeId, dutyDate, rows) { replaceDay_(employeeId, dutyDate, rows); },
+    listDayJobs: function () { return readSheet_("DayJobs", DAY_JOB_HEADERS); },
+    saveDayJobs: function (employeeId, dutyDate, rows) { replaceDayJobs_(employeeId, dutyDate, rows); },
     listMaterials: function () { return readSheet_("Materials", MATERIAL_HEADERS); },
     saveMaterial: function (row) { appendRow_("Materials", MATERIAL_HEADERS, row); },
     cache: scriptCacheDep_(),
@@ -392,7 +394,8 @@ function jsonOut(result) {
 var WRITE_PATHS_ = {
   "/api/jobs/upsert": true, "/api/jobs/archive": true, "/api/jobs/restore": true, "/api/jobs/file": true, "/api/jobs/unfile": true,
   "/api/tracker/add": true, "/api/tracker/status": true,
-  "/api/pto/schedule": true, "/api/pto/cancel": true, "/api/pto/approve": true, "/api/pto/deny": true, "/api/pto/group": true
+  "/api/pto/schedule": true, "/api/pto/cancel": true, "/api/pto/approve": true, "/api/pto/deny": true, "/api/pto/group": true, "/api/pto/log": true, "/api/pto/unlog": true,
+  "/api/timecards/confirm": true, "/api/timecards/day-jobs": true
 };
 
 function safeHandle_(e, method) {
@@ -673,7 +676,9 @@ function remindUpcomingPto() {
 function sendWeeklyReports() {
   var removed = cleanupSheetProvisional_();
   var week = reportWeek(new Date());
-  var packets = weeklyPackets(readSheet_("Timecards", TIMECARD_HEADERS), week);
+  var dayJobRows = [];
+  try { dayJobRows = readSheet_("DayJobs", DAY_JOB_HEADERS); } catch (err) { dayJobRows = []; }
+  var packets = weeklyPackets(readSheet_("Timecards", TIMECARD_HEADERS), week, dayJobRows);
   var attachments = packets.files.map(function (file) {
     return Utilities.newBlob(file.csv, "text/csv", file.name);
   });

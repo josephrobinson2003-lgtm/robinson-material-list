@@ -6,6 +6,10 @@ var TIMECARD_HEADERS = [
   "billableMinutes", "confirmedAt", "entryId", "revision", "workNote"
 ];
 
+/** Job addresses for a day, with hours at each. Kept in its own tab so the Timecards rows stay as they were. */
+var DAY_JOB_HEADERS = ["employeeId", "employeeName", "dutyDate", "address", "jobId", "hours", "savedAt"];
+var DAY_JOB_MAX_ROWS = 12;
+
 var MATERIAL_HEADERS = [
   "listId", "employeeId", "employeeName", "date", "jobId", "address",
   "customer", "description", "notes", "itemsJson", "savedAt", "listKind"
@@ -397,7 +401,7 @@ function subjectForWeek(week) {
   return "Robinson Electrical Weekly Timecards " + week.weekStart + " to " + week.weekEnd;
 }
 
-function weeklyPackets(rows, week) {
+function weeklyPackets(rows, week, dayJobs) {
   var mine = (rows || []).filter(function (row) { return inPayWeek(row.dutyDate, week); });
   var byPerson = {};
   mine.forEach(function (row) {
@@ -411,6 +415,8 @@ function weeklyPackets(rows, week) {
     };
   });
   files.push({ name: "timecard-all-" + week.weekStart + "-to-" + week.weekEnd + ".csv", csv: buildWeeklyCsv(mine) });
+  var jobDays = (dayJobs || []).filter(function (row) { return row && inPayWeek(String(row.dutyDate || "").slice(0, 10), week); });
+  if (jobDays.length) files.push({ name: "job-hours-" + week.weekStart + "-to-" + week.weekEnd + ".csv", csv: buildDayJobsCsv(jobDays) });
   return { subject: subjectForWeek(week), files: files };
 }
 
@@ -697,6 +703,51 @@ function sanitizeMaterial(body, employee) {
     savedAt: new Date().toISOString(),
     listKind: materialKind_(body && body.listKind)
   };
+}
+
+function sanitizeDayJobs(list, employee, dutyDate, savedAt) {
+  var day = String(dutyDate || "").slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return { ok: false, reason: "duty-date" };
+  if (list != null && Object.prototype.toString.call(list) !== "[object Array]") return { ok: false, reason: "day-jobs" };
+  var rows = [];
+  var total = 0;
+  var bad = "";
+  (list || []).forEach(function (item) {
+    if (!item || bad) return;
+    var address = String(item.address || item.jobLabel || "").replace(/\s+/g, " ").trim().slice(0, 160);
+    var raw = item.hours;
+    var hours = raw === "" || raw == null ? 0 : Number(raw);
+    if (!address && !hours) return;
+    if (!address) { bad = "address-required"; return; }
+    if (!isFinite(hours) || hours < 0 || hours > 24) { bad = "hours"; return; }
+    hours = Math.round(hours * 100) / 100;
+    total += hours;
+    rows.push({
+      employeeId: employee.employeeId,
+      employeeName: employee.name || "",
+      dutyDate: day,
+      address: address,
+      jobId: String(item.jobId || jobIdForLabel(address) || "").slice(0, 80),
+      hours: hours,
+      savedAt: savedAt
+    });
+  });
+  if (bad) return { ok: false, reason: bad };
+  if (rows.length > DAY_JOB_MAX_ROWS) return { ok: false, reason: "too-many-addresses" };
+  if (total > 24) return { ok: false, reason: "hours-over-24" };
+  return { ok: true, rows: rows, dutyDate: day, totalHours: Math.round(total * 100) / 100 };
+}
+
+function publicDayJob(row) {
+  return { dutyDate: String(row.dutyDate || "").slice(0, 10), address: String(row.address || ""), jobId: String(row.jobId || ""), hours: Number(row.hours) || 0, savedAt: String(row.savedAt || "") };
+}
+
+function buildDayJobsCsv(rows) {
+  var lines = [DAY_JOB_HEADERS.join(",")];
+  (rows || []).forEach(function (row) {
+    lines.push(DAY_JOB_HEADERS.map(function (key) { return csvCell(row[key]); }).join(","));
+  });
+  return lines.join("\n") + "\n";
 }
 
 function sanitizeConfirmedEntry(row, employee, confirmedAt) {
@@ -1014,10 +1065,11 @@ function ptoBalance(rows, employeeId, policy, asOf) {
 }
 
 function ptoUsesBalance(status) {
-  return status !== "cancelled" && status !== "pending" && status !== "denied";
+  return status !== "cancelled" && status !== "pending" && status !== "denied" && status !== "logged";
 }
 
 function publicPtoStatus(status) {
+  if (status === OWNER_PTO_STATUS) return OWNER_PTO_STATUS;
   if (status === "pending" || status === "denied" || status === "cancelled" || status === "scheduled") return status;
   return "scheduled";
 }
@@ -2391,12 +2443,28 @@ function handleRequest(req, deps) {
       var clean = sanitizeConfirmedEntry(row, employee, confirmedAt);
       if (clean) kept.push(clean);
     });
+    var confirmDayJobs = null;
+    if (req.body && req.body.dayJobs != null) {
+      confirmDayJobs = sanitizeDayJobs(req.body.dayJobs, employee, req.body.dutyDate, confirmedAt);
+      if (!confirmDayJobs.ok) return { status: 400, error: confirmDayJobs.reason };
+    }
     deps.saveTimecards(employee.employeeId, req.body.dutyDate, kept);
-    return { status: 202, acknowledged: true, saved: kept.length };
+    if (confirmDayJobs && deps.saveDayJobs) deps.saveDayJobs(employee.employeeId, confirmDayJobs.dutyDate, confirmDayJobs.rows);
+    return { status: 202, acknowledged: true, saved: kept.length, dayJobsSaved: confirmDayJobs ? confirmDayJobs.rows.length : 0 };
+  }
+
+  if (req.method === "POST" && path === "/api/timecards/day-jobs") {
+    if (!deps.saveDayJobs) return { status: 503, error: "day-jobs-not-configured" };
+    var dayJobs = sanitizeDayJobs(req.body && req.body.dayJobs, employee, req.body && req.body.dutyDate, new Date().toISOString());
+    if (!dayJobs.ok) return { status: 400, error: dayJobs.reason };
+    deps.saveDayJobs(employee.employeeId, dayJobs.dutyDate, dayJobs.rows);
+    return { status: 202, acknowledged: true, dutyDate: dayJobs.dutyDate, saved: dayJobs.rows.length, totalHours: dayJobs.totalHours, dayJobs: dayJobs.rows.map(publicDayJob) };
   }
 
   if ((req.method === "GET" || req.method === "POST") && path === "/api/timecards") {
-    return { status: 200, entries: rowsForEmployee(deps.listTimecards(), employee.employeeId) };
+    var listed = { status: 200, entries: rowsForEmployee(deps.listTimecards(), employee.employeeId) };
+    if (deps.listDayJobs) listed.dayJobs = rowsForEmployee(deps.listDayJobs(), employee.employeeId).map(publicDayJob);
+    return listed;
   }
 
   if (req.method === "POST" && path === "/api/materials") {
@@ -2514,16 +2582,146 @@ function sundayPtoLines(directory, rows, asOf) {
   return lines.join("\n");
 }
 
+/* ---- Owner PTO log: Joe's own days off. Tracking only: no allowance, no approval, no calendar event, no email.
+   Only the owner's token can write or read these rows. Crew and admin answers never include them. ---- */
+var OWNER_PTO_STATUS = "logged";
+var OWNER_PTO_MAX_DAYS = 62;
+
+function isOwnerRole(employee) {
+  return !!employee && !employee.revoked && String(employee.role || "").toLowerCase() === "owner";
+}
+
+function isOwnerLogRow(row) {
+  return !!row && row.status === OWNER_PTO_STATUS;
+}
+
+function ownerPtoYearWindow(today) {
+  // Same PTO year as the crew policy: it renews every October 27.
+  var monthDay = PTO_DEFAULT_RENEWAL.slice(5);
+  var year = +String(today || "").slice(0, 4);
+  if (!year) return null;
+  var start = year + "-" + monthDay;
+  if (start > today) start = (year - 1) + "-" + monthDay;
+  return { start: start, end: ptoAddYear(start) };
+}
+
+function ownerPtoLog(rows, employee, today) {
+  var mine = (rows || []).filter(function (row) {
+    return isOwnerLogRow(row) && row.employeeId === employee.employeeId;
+  }).map(function (row) {
+    return { requestId: row.requestId, date: normalizePtoDate(row.date), hours: Number(row.hours) || 0, createdAt: row.createdAt || "" };
+  }).sort(function (a, b) { return a.date < b.date ? 1 : (a.date > b.date ? -1 : 0); });
+  function tally(from, to) {
+    var hours = 0;
+    var dates = {};
+    mine.forEach(function (row) {
+      if (row.date >= from && row.date < to) { hours += row.hours; dates[row.date] = true; }
+    });
+    hours = Math.round(hours * 100) / 100;
+    return { start: from, end: to, hours: hours, days: Math.round((hours / PTO_DAY_HOURS) * 100) / 100, dates: Object.keys(dates).length };
+  }
+  var year = String(today || "").slice(0, 4);
+  var calendar = tally(year + "-01-01", (+year + 1) + "-01-01");
+  calendar.label = "Calendar year " + year;
+  var window = ownerPtoYearWindow(today);
+  var ptoYear = window ? tally(window.start, window.end) : null;
+  if (ptoYear) ptoYear.label = "PTO year " + window.start + " to " + ptoAddDays(window.end, -1);
+  return { dayHours: PTO_DAY_HOURS, days: mine, calendarYear: calendar, ptoYear: ptoYear };
+}
+
+function ownerPtoDates(body) {
+  var start = normalizePtoDate(body && (body.startDate || body.date));
+  var end = normalizePtoDate(body && (body.endDate || body.startDate || body.date));
+  if (!start || !end) return { ok: false, reason: "date" };
+  if (end < start) return { ok: false, reason: "end-before-start" };
+  var skipWeekends = !(body && body.skipWeekends === false);
+  var dates = [];
+  var day = start;
+  var guard = 0;
+  while (day <= end && guard < 400) {
+    guard += 1;
+    var dow = new Date(day + "T12:00:00Z").getUTCDay();
+    if (!skipWeekends || (dow !== 0 && dow !== 6)) dates.push(day);
+    day = ptoAddDays(day, 1);
+  }
+  if (!dates.length) return { ok: false, reason: "no-days" };
+  if (dates.length > OWNER_PTO_MAX_DAYS) return { ok: false, reason: "too-many-days" };
+  return { ok: true, dates: dates };
+}
+
+function buildOwnerPtoLog(rows, employee, body, now) {
+  var picked = ownerPtoDates(body);
+  if (!picked.ok) return picked;
+  var hours = body && body.hours != null && body.hours !== "" ? Number(body.hours) : PTO_DAY_HOURS;
+  if (!isFinite(hours) || hours <= 0 || hours > 24) return { ok: false, reason: "hours" };
+  var taken = {};
+  (rows || []).forEach(function (row) {
+    if (isOwnerLogRow(row) && row.employeeId === employee.employeeId) taken[normalizePtoDate(row.date)] = true;
+  });
+  var stamp = now || new Date().toISOString();
+  var added = [];
+  var skipped = [];
+  picked.dates.forEach(function (date, index) {
+    if (taken[date]) { skipped.push(date); return; }
+    added.push({
+      requestId: "own_" + date.replace(/-/g, "") + "_" + String(stamp).replace(/[^0-9]/g, "").slice(-9) + "_" + index,
+      employeeId: employee.employeeId,
+      employeeName: employee.name || "",
+      date: date,
+      hours: hours,
+      status: OWNER_PTO_STATUS,
+      calendarEventId: "",
+      createdAt: stamp,
+      cancelledAt: "",
+      notifiedAt: "",
+      kind: "owner",
+      groupId: ""
+    });
+  });
+  return { ok: true, rows: (rows || []).concat(added), added: added, skipped: skipped };
+}
+
+function buildOwnerPtoUnlog(rows, employee, requestId, now) {
+  var found = false;
+  var next = (rows || []).map(function (row) {
+    if (!row || row.requestId !== requestId) return row;
+    if (!isOwnerLogRow(row) || row.employeeId !== employee.employeeId) return row;
+    found = true;
+    var copy = {};
+    Object.keys(row).forEach(function (key) { copy[key] = row[key]; });
+    copy.status = "cancelled";
+    copy.cancelledAt = now || new Date().toISOString();
+    return copy;
+  });
+  if (!found) return { ok: false, status: 404, reason: "not-found" };
+  return { ok: true, rows: next };
+}
+
 function handlePtoRoute(req, deps, employee, path) {
   var today = deps.today ? deps.today() : dutyDateInChicago(new Date());
   var policy = employeePtoPolicy(employee);
-  var rows = collapsePtoRows(deps.listPto ? deps.listPto() : []);
+  var allRows = collapsePtoRows(deps.listPto ? deps.listPto() : []);
+  // Owner log rows never enter the crew PTO rules, lists, roster, or balances.
+  var rows = allRows.filter(function (row) { return !isOwnerLogRow(row); });
+  var ownerRows = allRows.filter(isOwnerLogRow);
+  function savePtoRows(crewRows) { deps.savePto(collapsePtoRows((crewRows || []).concat(ownerRows))); }
+  if (path === "/api/pto/log" || path === "/api/pto/unlog") {
+    if (req.method !== "POST") return { status: 404, error: "not-found" };
+    if (!isOwnerRole(employee)) return { status: 403, error: "owner-only" };
+    var ownChange = path === "/api/pto/log"
+      ? buildOwnerPtoLog(allRows, employee, req.body || {}, new Date().toISOString())
+      : buildOwnerPtoUnlog(allRows, employee, String((req.body && req.body.requestId) || ""), new Date().toISOString());
+    if (!ownChange.ok) return { status: ownChange.status || 400, error: ownChange.reason };
+    deps.savePto(collapsePtoRows(ownChange.rows));
+    var ownAfter = collapsePtoRows(ownChange.rows);
+    return { status: 200, ok: true, added: (ownChange.added || []).length, skipped: ownChange.skipped || [], ownLog: ownerPtoLog(ownAfter, employee, today) };
+  }
   if (!policy.configured && path === "/api/pto/schedule") return { status: 400, error: "pto-not-set" };
   if (req.method === "POST" && path === "/api/pto/group") {
     if (!canApprovePto(employee)) return { status: 403, error: "owner-only" };
     var grouped = assignPtoGroup(rows, req.body && (req.body.employeeId || req.body.name), req.body && req.body.startDate, req.body && req.body.endDate, deps.employees ? deps.employees() : []);
     if (!grouped.ok) return { status: 400, error: grouped.reason };
-    deps.savePto(grouped.rows);
+    savePtoRows(grouped.rows);
     return { status: 200, ok: true, groupId: grouped.groupId, matched: grouped.matched, employeeId: grouped.employeeId };
   }
   if ((req.method === "GET" || req.method === "POST") && path === "/api/pto") {
@@ -2533,6 +2731,7 @@ function handlePtoRoute(req, deps, employee, path) {
       listed.pending = rows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
       listed.roster = ptoRoster(deps.employees ? deps.employees() : [], rows, today);
     }
+    if (isOwnerRole(employee)) listed.ownLog = ownerPtoLog(allRows, employee, today);
     return listed;
   }
   if (req.method === "POST" && (path === "/api/pto/approve" || path === "/api/pto/deny")) {
@@ -2568,7 +2767,7 @@ function handlePtoRoute(req, deps, employee, path) {
       }
     }
     var decidedRows = decided.rows;
-    deps.savePto(decidedRows);
+    savePtoRows(decidedRows);
     var waiting = decidedRows.filter(function (row) { return row && row.status === "pending"; }).map(publicPtoPending);
     var approved = { status: 202, acknowledged: true, request: publicPtoRow(decided.row), pending: waiting, calendarSaved: !!(decided.row.calendarEventId) };
     if (calendarReason) approved.calendarReason = calendarReason;
@@ -2578,7 +2777,7 @@ function handlePtoRoute(req, deps, employee, path) {
     var built = buildPtoSchedule(rows, employee, req.body, today);
     if (!built.ok) return { status: 400, error: built.reason };
     var saved = collapsePtoRows(built.rows);
-    deps.savePto(saved);
+    savePtoRows(saved);
     var balance = ptoBalance(saved, employee.employeeId, policy, today);
     if (built.created && built.row && built.row.status === "pending" && deps.notifyOwner) {
       try {
@@ -2606,7 +2805,7 @@ function handlePtoRoute(req, deps, employee, path) {
       });
     }
     var after = cancelled.rows;
-    deps.savePto(after);
+    savePtoRows(after);
     var cancelResult = { status: 202, acknowledged: true, request: publicPtoRow(cancelled.row), policy: policy, balance: ptoBalance(after, employee.employeeId, policy, today), calendarSaved: !cancelReason };
     if (cancelReason) cancelResult.calendarReason = cancelReason;
     return cancelResult;

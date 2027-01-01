@@ -21,7 +21,8 @@ export function emptyState() {
     queue: [],
     jobDraft: "",
     jobConfirmed: false,
-    ptoRequests: []
+    ptoRequests: [],
+    dayJobs: {}
   };
 }
 
@@ -462,4 +463,36 @@ export function disarm(state, at, note = "turned off") {
   next.armed = null;
   addAudit(next, { action: "disarm", at: iso(at || new Date()), note });
   return ok(next);
+}
+
+
+/** Job addresses for one day, with hours at each. Saved on the phone per day; the Timecards rows are not changed. */
+export function dayJobsFor(state, dutyDate) {
+  const all = (state && state.dayJobs) || {};
+  return (all[dutyDate] || []).map((row) => ({ address: String(row.address || ""), hours: row.hours == null ? "" : String(row.hours) }));
+}
+
+export function setDayJobs(state, dutyDate, rows) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dutyDate || ""))) return fail(state, "duty-date");
+  const next = clone(state);
+  const all = Object.assign({}, next.dayJobs || {});
+  const clean = (rows || []).slice(0, 12).map((row) => ({
+    address: String((row && row.address) || "").replace(/\s+/g, " ").replace(/^ /, "").slice(0, 160),
+    hours: row && row.hours != null ? String(row.hours).trim().slice(0, 6) : ""
+  }));
+  if (clean.length) all[dutyDate] = clean;
+  else delete all[dutyDate];
+  next.dayJobs = all;
+  return ok(next);
+}
+
+/** Rows ready for the server: trimmed, blank rows dropped, hours as numbers. */
+export function dayJobsPayload(rows) {
+  return (rows || []).map((row) => ({ address: String(row.address || "").trim(), hours: row.hours === "" || row.hours == null ? 0 : Number(row.hours) }))
+    .filter((row) => row.address || row.hours);
+}
+
+export function dayJobsTotal(rows) {
+  const total = (rows || []).reduce((sum, row) => sum + (Number(row.hours) > 0 ? Number(row.hours) : 0), 0);
+  return Math.round(total * 100) / 100;
 }
