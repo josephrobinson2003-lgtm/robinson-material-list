@@ -101,23 +101,58 @@ export function jobsForMaterials(book, serverIds) {
   return server.length ? server : jobs;
 }
 
-/** Active jobs stay under their contractor. Filed jobs stay in that contractor's Filed list. */
+const CONTRACTOR_SECTIONS = [
+  { name: "BluSky Restoration", keys: ["blusky", "blue sky", "blusky restoration", "blue sky restoration"] },
+  { name: "Chris Neff", keys: ["chris neff", "chris neff contracting"] },
+  { name: "Collison Contracting", keys: ["collison", "collison contracting"] },
+  { name: "Horn Restoration", keys: ["horn", "horn restoration"] },
+  { name: "MCK Designs", keys: ["mck", "mck designs"] },
+  { name: "PuroClean", keys: ["puroclean", "puro clean"] },
+  { name: "Scout-Roe Construction", keys: ["scout roe", "scout roe construction", "scoutroe", "scoutroe construction"] },
+  { name: "Storyboard Living", keys: ["storyboard", "storyboard living"] },
+  { name: "Terra Nova", keys: ["terra nova"] },
+  { name: "Togadere Properties", keys: ["togadere", "togadere properties"] },
+  { name: "Winters Real Estate LLC", keys: ["winters", "winters real estate", "winters real estate llc"] }
+];
+
+export function contractorKey(value) {
+  return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+/** Display group for a Jobs-sheet client. Photo folders stay on contractorFolderForClient. */
+export function contractorSectionName(client) {
+  const raw = String(client || "").replace(/\s+/g, " ").trim();
+  const key = contractorKey(raw);
+  if (!key || key === "homeowner" || key === "home owner" || key === "home owners" || key === "homeowners") return "Homeowners";
+  if (/^\d/.test(raw)) return "Other";
+  for (const section of CONTRACTOR_SECTIONS) {
+    if (section.keys.indexOf(key) !== -1) return section.name;
+  }
+  return raw;
+}
+
+function sectionRank(name) {
+  if (name === "Homeowners") return 2;
+  if (name === "Other") return 3;
+  return 1;
+}
+
+/** Active jobs stay under their contractor. Filed and archived jobs stay in that contractor's Filed list. */
 export function groupJobsByContractor(jobs) {
   const groups = [];
   const index = {};
   (jobs || []).forEach((job) => {
-    if (!job || !job.jobId || !job.jobLabel || job.status === "archived") return;
-    const mapped = contractorFolderForClient(job.client);
-    const folder = mapped.ok ? mapped.folder : (String(job.client || "").trim() || "Unmatched");
+    if (!job || !job.jobId || !job.jobLabel) return;
+    const folder = contractorSectionName(job.client);
     if (!index[folder]) {
-      index[folder] = { folder, unmatched: !mapped.ok, active: [], proposals: [], filed: [] };
+      index[folder] = { folder, unmatched: folder === "Other", active: [], proposals: [], filed: [] };
       groups.push(index[folder]);
     }
-    if (job.status === "filed") index[folder].filed.push(job);
+    if (job.status === "filed" || job.status === "archived") index[folder].filed.push(job);
     else if (job.status === "proposal") index[folder].proposals.push(job);
     else index[folder].active.push(job);
   });
-  groups.sort((a, b) => a.folder.localeCompare(b.folder));
+  groups.sort((a, b) => sectionRank(a.folder) - sectionRank(b.folder) || a.folder.localeCompare(b.folder));
   groups.forEach((group) => {
     group.active.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));
     group.proposals.sort((a, b) => a.jobLabel.localeCompare(b.jobLabel));

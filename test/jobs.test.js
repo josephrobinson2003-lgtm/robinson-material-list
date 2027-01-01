@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { materialPayload } from "../js/device-config.js";
 import { jobIdForLabel } from "../js/ids.js";
-import { emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, matchingJobs, mergeServerJobs, publicJob, rememberJob, serverFailure, telHref } from "../js/jobs.js";
+import { contractorSectionName, emptyJobBook, groupJobsByContractor, jobDetailNote, jobsForMaterials, matchingJobs, mergeServerJobs, publicJob, rememberJob, serverFailure, telHref } from "../js/jobs.js";
 
 const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
 
@@ -81,7 +81,6 @@ test("server jobs replace the same id and the materials picker uses that list", 
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "proposal" }).status, "proposal");
   assert.equal(publicJob({ jobId: "job_x", jobLabel: "1 Oak", status: "archived" }).status, "archived");
 });
-
 test("jobs group by contractor folder and filed jobs stay out of the materials picker", () => {
   const rows = [];
   for (let i = 0; i < 12; i++) {
@@ -91,7 +90,7 @@ test("jobs group by contractor folder and filed jobs stay out of the materials p
   rows.push({ jobId: "job_done", jobLabel: "3 Elm St", client: "BluSky Restoration", status: "filed", source: "server" });
   rows.push({ jobId: "job_bid", jobLabel: "4 Oak St", client: "BluSky Restoration", status: "proposal", proposalNumber: "JR10001", source: "server" });
   const groups = groupJobsByContractor(rows);
-  const blu = groups.find((group) => group.folder === "BluSky");
+  const blu = groups.find((group) => group.folder === "BluSky Restoration");
   assert.equal(blu.active.length, 12);
   assert.equal(blu.proposals.length, 1);
   assert.equal(blu.filed.length, 1);
@@ -99,6 +98,26 @@ test("jobs group by contractor folder and filed jobs stay out of the materials p
   const book = { jobs: rows };
   assert.equal(jobsForMaterials(book).some((job) => job.jobId === "job_done"), false);
   assert.equal(jobsForMaterials(book).length, 13);
+});
+
+test("contractor name variants group together and Homeowners stays last", () => {
+  assert.equal(contractorSectionName("Blue Sky"), "BluSky Restoration");
+  assert.equal(contractorSectionName("BluSky"), "BluSky Restoration");
+  assert.equal(contractorSectionName("Scout Roe"), "Scout-Roe Construction");
+  assert.equal(contractorSectionName("Scout-Roe Construction"), "Scout-Roe Construction");
+  assert.equal(contractorSectionName("Collison"), "Collison Contracting");
+  assert.equal(contractorSectionName(""), "Homeowners");
+  assert.equal(contractorSectionName("home owner"), "Homeowners");
+  assert.equal(contractorSectionName("414 Doral Dr"), "Other");
+  const groups = groupJobsByContractor([
+    { jobId: "a", jobLabel: "1 Oak", client: "Blue Sky", status: "active" },
+    { jobId: "b", jobLabel: "2 Pine", client: "BluSky Restoration", status: "active" },
+    { jobId: "c", jobLabel: "3 Elm", client: "", status: "active" },
+    { jobId: "d", jobLabel: "4 Ash", client: "Collison", status: "archived" }
+  ]);
+  assert.deepEqual(groups.map((group) => group.folder), ["BluSky Restoration", "Collison Contracting", "Homeowners"]);
+  assert.equal(groups[0].active.length, 2);
+  assert.equal(groups[1].filed.length, 1);
 });
 
 test("a failed or unreadable server answer is named, not shown as an empty job", () => {
