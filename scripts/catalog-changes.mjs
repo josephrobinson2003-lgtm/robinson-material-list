@@ -65,5 +65,13 @@ export function applyCatalogChanges(catalog) {
     const seen = new Set();
     out.quickTm = out.quickTm.map((id) => (live.has(id) ? id : retired[id])).filter((id) => id && live.has(id) && !seen.has(id) && seen.add(id));
   }
+  if (Array.isArray(out.quickTmSections)) {
+    const seenS = new Set();
+    out.quickTmSections = out.quickTmSections.map((sec) => ({
+      part: String((sec && sec.part) || ""),
+      title: String((sec && sec.title) || ""),
+      items: ((sec && sec.items) || []).map((id) => (live.has(id) ? id : retired[id])).filter((id) => id && live.has(id) && !seenS.has(id) && seenS.add(id)),
+    })).filter((sec) => sec.items.length);
+  }
   return out;
 }

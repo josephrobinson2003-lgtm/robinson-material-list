@@ -100,6 +100,6 @@ test("the app has no way left to open a priced proposal, and 1.10.13 ships the n
   const sw = readFileSync(new URL("../sw.js", import.meta.url), "utf8");
   assert.match(sw, /\.\/js\/proposal-tasks\.js/);
   const gradle = readFileSync(new URL("../native/android/app/build.gradle", import.meta.url), "utf8");
-  assert.match(gradle, /versionCode 44/);
-  assert.match(gradle, /versionName "1\.10\.27"/);
+  assert.match(gradle, /versionCode 45/);
+  assert.match(gradle, /versionName "1\.10\.28"/);
 });

@@ -176,6 +176,7 @@ maybe("the quick list follows the server catalog, and Materials changes show on 
   const custom = JSON.parse(JSON.stringify(catalog));
   custom.version = "20270101z";
   custom.quickTm = ["qty_tr_gfci_receptacle", "qty_stack_its_cable_stackers"];
+  delete custom.quickTmSections; // a flat server list (no sections) still works
   const { w } = await boot(routes({ "/api/catalog": () => ({ status: 200, ok: true, catalog: custom }) }));
   click(w, '.apptab[data-tab="quicktm"]');
   await settle(20);
@@ -332,4 +333,39 @@ maybe("File away puts the job back with a red error when the server refuses", as
   const err = w.document.querySelector('[data-job-row="job_a"] .re-row-error');
   assert.ok(err, "red error on the row");
   assert.match(err.textContent, /Could not file this job/);
+});
+
+maybe("Quick T&M shows Rough then Trim with section headers, in material order", async () => {
+  const { w } = await boot(routes());
+  click(w, '.apptab[data-tab="quicktm"]');
+  await settle(20);
+  const seq = [...w.document.querySelectorAll("#quick_items > *")].map((n) =>
+    n.hasAttribute("data-quick-part") ? "[" + n.textContent + "]" : n.hasAttribute("data-quick-section") ? n.textContent : n.getAttribute("data-quick-id"));
+  const want = [];
+  let part = "";
+  for (const s of catalog.quickTmSections) {
+    if (s.part !== part) { want.push("[" + s.part + "]"); part = s.part; }
+    want.push(s.title, ...s.items);
+  }
+  assert.equal(seq.join(","), want.join(","));
+  assert.equal([...w.document.querySelectorAll("#quick_items .quick-part")].map((n) => n.textContent).join(","), "Rough,Trim");
+  assert.equal([...w.document.querySelectorAll("#quick_items [data-quick-section]")].map((n) => n.textContent).join(","), "Boxes,Cans,Wire,Supplies,Fans,Devices,Plates,Lights,Smoke/CO");
+  const rows = [...w.document.querySelectorAll("#quick_items .row[data-quick-id]")].map((r) => r.getAttribute("data-quick-id"));
+  assert.equal(rows.length, 34);
+  assert.equal(rows.join(","), catalog.quickTmSections.flatMap((s) => s.items).join(","));
+});
+
+maybe("server catalog sections change the Quick T&M grouping", async () => {
+  const custom = JSON.parse(JSON.stringify(catalog));
+  custom.version = "20270101z";
+  custom.quickTmSections = [
+    { part: "Rough", title: "Wire", items: ["qty_12_2_romex", "qty_14_2_romex"] },
+    { part: "Trim", title: "Devices", items: ["qty_tr_gfci_receptacle"] },
+  ];
+  const { w } = await boot(routes({ "/api/catalog": () => ({ status: 200, ok: true, catalog: custom }) }));
+  click(w, '.apptab[data-tab="quicktm"]');
+  await settle(20);
+  const seq = [...w.document.querySelectorAll("#quick_items > *")].map((n) =>
+    n.hasAttribute("data-quick-part") || n.hasAttribute("data-quick-section") ? n.textContent : n.getAttribute("data-quick-id"));
+  assert.equal(seq.join(","), "Rough,Wire,qty_12_2_romex,qty_14_2_romex,Trim,Devices,qty_tr_gfci_receptacle");
 });

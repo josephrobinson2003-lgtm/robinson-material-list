@@ -4,15 +4,15 @@ import { readFileSync } from "node:fs";
 import { APP_VERSION_CODE, APP_VERSION_NAME, openUpdateUrl, updateOffer } from "../js/app-update.js";
 
 test("an update is offered only when the server versionCode is newer and the URL is https", () => {
-  assert.equal(APP_VERSION_CODE, 44);
-  assert.equal(APP_VERSION_NAME, "1.10.27");
+  assert.equal(APP_VERSION_CODE, 45);
+  assert.equal(APP_VERSION_NAME, "1.10.28");
   assert.equal(updateOffer(43, null), null);
   assert.equal(updateOffer(43, { ok: true }), null);
   assert.equal(updateOffer(43, { update: null }), null);
   assert.equal(updateOffer(43, { update: { versionCode: 43, versionName: "1.10.26", url: "https://example.com/app.apk" } }), null);
-  assert.equal(updateOffer(43, { update: { versionCode: 44, url: "http://example.com/app.apk" } }), null);
-  const offer = updateOffer(43, { update: { versionCode: 44, versionName: "1.10.27", url: "https://example.com/app.apk" } });
-  assert.equal(offer.versionCode, 44);
+  assert.equal(updateOffer(43, { update: { versionCode: 45, url: "http://example.com/app.apk" } }), null);
+  const offer = updateOffer(43, { update: { versionCode: 45, versionName: "1.10.28", url: "https://example.com/app.apk" } });
+  assert.equal(offer.versionCode, 45);
   assert.equal(offer.url, "https://example.com/app.apk");
 });
 
@@ -34,6 +34,6 @@ test("the materials page and service worker ship the update banner assets", () =
   assert.match(ui, /postBackend/);
   assert.equal(ui.includes('callBackend("/api/app-version"'), false);
   assert.match(sw, /\.\/js\/app-update\.js/);
-  assert.match(gradle, /versionCode 44/);
-  assert.match(gradle, /versionName "1\.10\.27"/);
+  assert.match(gradle, /versionCode 45/);
+  assert.match(gradle, /versionName "1\.10\.28"/);
 });
